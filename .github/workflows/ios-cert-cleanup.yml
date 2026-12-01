@@ -7,7 +7,9 @@ name: iOS certificate cleanup
 #
 # This workflow frees slots through the App Store Connect API. It lists the
 # team's certificates, keeps the newest of each type, and revokes the rest.
-# Dry run by default: nothing is revoked unless dry_run is false.
+# A dispatch is a dry run unless dry_run is false. The daily scheduled run is not:
+# a scheduled dry run lists the stale certificates every morning and revokes none
+# of them, so the cap fills again between releases and the next archive fails.
 #
 # Secrets used: ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY
 
@@ -61,7 +63,10 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          # The schedule carries no workflow_dispatch inputs, so inputs.dry_run is empty
+          # there and the script's own default made it a dry run. The event decides now:
+          # the 06:17 UTC run cleans for real, a dispatch still lists by default.
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
           KEEP: ${{ inputs.keep }}
           TYPES: ${{ inputs.types }}
           REVOKE_IDS: ${{ inputs.revoke_ids }}
@@ -73,9 +78,10 @@ jobs:
 
           key_id = os.environ['ASC_KEY_ID']
           issuer = os.environ['ASC_ISSUER_ID']
-          # A scheduled run has no workflow_dispatch inputs, so all three arrive as
-          # empty strings: fall back to the same defaults the inputs declare instead
-          # of raising on int('') or silently reading dry_run=False.
+          # A scheduled run has no workflow_dispatch inputs, so KEEP and TYPES arrive as
+          # empty strings: fall back to the same defaults the inputs declare rather than
+          # raising on int(''). DRY_RUN is settled by the event above; an empty value here
+          # means that expression drifted, so it stays a dry run.
           dry_run = (os.environ.get('DRY_RUN') or 'true').strip().lower() in ('true', '1', 'yes')
           keep = max(0, int((os.environ.get('KEEP') or '1').strip()))
           types = os.environ.get('TYPES') or 'IOS_DISTRIBUTION,IOS_DEVELOPMENT,DEVELOPMENT'
