@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..');
+const ABOUT_URL = 'https://sage.innotel.tech/about';
 let serverPort = 0;
 
 function freePort() {
@@ -72,10 +73,26 @@ function createWindow() {
     },
   });
 
+  // The About page is the landing tree, which the packaged build does not carry,
+  // and a marketing page belongs in the reader's own browser rather than in a
+  // second app window. Everything else on the loopback origin stays in-app.
+  const aboutPattern = /^http:\/\/127\.0\.0\.1:\d+\/about(?:[\/?#].*)?$/;
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (aboutPattern.test(url)) {
+      shell.openExternal(ABOUT_URL).catch(() => {});
+      return { action: 'deny' };
+    }
     if (url.startsWith(`http://127.0.0.1:${serverPort}`)) return { action: 'allow' };
     shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
+  });
+
+  // An About link that navigates in place (a middle click, a page that does not
+  // ask for a new window) is the same request: it leaves for the browser too.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!aboutPattern.test(url)) return;
+    event.preventDefault();
+    shell.openExternal(ABOUT_URL).catch(() => {});
   });
 
   win.loadURL(`http://127.0.0.1:${serverPort}/`);

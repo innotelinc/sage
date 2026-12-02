@@ -4,7 +4,7 @@
   "webDir": "public",
   "bundledWebRuntime": false,
   "ios": {
-    "contentInset": "always",
+    "contentInset": "never",
     "limitsNavigationsToAppBoundDomains": false,
     "backgroundColor": "#080b12"
   }

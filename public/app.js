@@ -98,10 +98,13 @@ async function openAbout(event) {
       await NATIVE_BROWSER.open({ url });
       return;
     } catch {
-      /* fall through to saying where the page is */
+      /* fall through to a browser tab */
     }
   }
-  toast(`The About page opens in the browser: ${url.replace(/^https?:\/\//, '')}`, 'error');
+  // A shell with no in-app browser still gets the page: a new tab is the real
+  // browser on Android, and the system takes over from there.
+  const tab = window.open(url, '_blank', 'noopener');
+  if (!tab) toast(`The About page opens in the browser: ${url.replace(/^https?:\/\//, '')}`, 'error');
 }
 
 async function holdAudioSession() {

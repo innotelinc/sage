@@ -108,12 +108,24 @@ html[data-theme='light'] {
 
 html, body { height: 100%; }
 
+html {
+  /* A double tap is a tap, not a zoom. On a phone the page zoomed in and every
+     measurement after it was off; pinch still zooms, which is the accessible
+     gesture, so only the accidental one goes. */
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  /* The document is the screen: it does not rubber-band past its own edges. */
+  overscroll-behavior-y: none;
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
   font: 16px/1.5 var(--font);
   -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
+  overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -197,7 +209,7 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   gap: var(--s4);
   height: 100dvh;
-  padding: var(--s4) var(--s3) calc(var(--s4) + var(--safe-b));
+  padding: calc(var(--s4) + var(--safe-t)) var(--s3) calc(var(--s4) + var(--safe-b));
   background: var(--bg-elev);
   border-right: 1px solid var(--line);
   overflow-y: auto;
@@ -337,7 +349,9 @@ a:hover { text-decoration: underline; }
   align-items: center;
   gap: var(--s4);
   min-height: var(--topbar);
-  padding: 0 var(--s5);
+  /* The shell now fills the screen instead of being inset by UIKit, so the bar
+     clears the status bar itself. */
+  padding: var(--safe-t) var(--s5) 0;
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(16px) saturate(160%);
   border-bottom: 1px solid var(--line);
