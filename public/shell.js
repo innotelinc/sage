@@ -116,6 +116,87 @@ function closeDrawer() {
   if (document.body.classList.contains('nav-open')) setDrawer(false);
 }
 
+/* ── the keyboard is part of the viewport ────────────────────────
+   The shell is locked to the viewport so the header and the drawer stay put.
+   That lock used the layout viewport, which iOS keeps at full height while the
+   keyboard is up, so the bottom of every panel — the composer, the fields at
+   the end of a form — sat underneath the keyboard. The height now comes from
+   the visual viewport, and whatever is focused is scrolled clear of the
+   keyboard's top edge. */
+const viewport = window.visualViewport;
+/** A gap this big between the two viewports is a keyboard, not a collapsing URL bar. */
+const KEYBOARD_MIN = 140;
+const FIELD = 'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
+
+/** Pinch-zoom shrinks the visual viewport too, and must not resize the app. */
+function zoomed() {
+  return Boolean(viewport && Math.abs(viewport.scale - 1) > 0.01);
+}
+
+function syncViewport() {
+  const root = document.documentElement;
+  const layout = root.clientHeight || window.innerHeight;
+  const pinch = zoomed();
+  const height = viewport && !pinch ? viewport.height : layout;
+  const top = viewport && !pinch ? viewport.offsetTop : 0;
+  root.style.setProperty('--sage-vh', `${Math.round(height)}px`);
+  root.style.setProperty('--sage-vt', `${Math.round(top)}px`);
+  // Dialogs move to the top of what is left when the keyboard is up, rather
+  // than centring themselves on space nothing can see.
+  document.body.classList.toggle('sage-kb', layout - height > KEYBOARD_MIN);
+}
+
+/** The nearest ancestor that can actually scroll: the content column, a dialog. */
+function nearestScroller(el) {
+  for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1) {
+      return node;
+    }
+  }
+  return null;
+}
+
+/** Scroll the focused field out from under the keyboard — and no further. */
+function revealFocused() {
+  const el = document.activeElement;
+  if (!el || typeof el.matches !== 'function' || !el.matches(FIELD)) return;
+  const box = el.getBoundingClientRect();
+  const vTop = (viewport ? viewport.offsetTop : 0) + 8;
+  const vBottom = (viewport ? viewport.offsetTop + viewport.height : window.innerHeight) - 8;
+  if (box.bottom <= vBottom && box.top >= vTop) return;
+  const scroller = nearestScroller(el);
+  if (!scroller) return;
+  const frame = scroller.getBoundingClientRect();
+  const limit = Math.min(vBottom, frame.bottom - 8);
+  if (box.bottom > limit) scroller.scrollTop += box.bottom - limit;
+  else if (box.top < vTop) scroller.scrollTop -= vTop - box.top;
+}
+
+let revealTimer = 0;
+function scheduleReveal() {
+  // iOS animates the keyboard in, so measure now and again once it has settled:
+  // the first frames still report the old viewport.
+  clearTimeout(revealTimer);
+  requestAnimationFrame(revealFocused);
+  revealTimer = setTimeout(revealFocused, 320);
+}
+
+function wireViewport() {
+  syncViewport();
+  if (viewport) {
+    viewport.addEventListener('resize', () => {
+      syncViewport();
+      scheduleReveal();
+    });
+    viewport.addEventListener('scroll', syncViewport, { passive: true });
+  }
+  window.addEventListener('resize', syncViewport);
+  window.addEventListener('orientationchange', () => setTimeout(syncViewport, 200));
+  window.addEventListener('pageshow', syncViewport);
+  // focusin, not focus: this bubbles from the field that was actually tapped.
+  document.addEventListener('focusin', scheduleReveal);
+}
+
 /* ── command palette ───────────────────────────────────────────── */
 const COMMANDS = [
   ...TABS.map((tab, i) => ({
@@ -405,6 +486,7 @@ function bindShell() {
 
 applyTheme();
 bindShell();
+wireViewport();
 syncTabUi();
 syncCapturePill();
 syncStudyLabel();

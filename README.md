@@ -116,6 +116,16 @@ image, so a built image is safe to share. Every setting is an ordinary environme
 Run **exactly one container**. The relay keeps frames in the process's memory, so a second replica would never
 see what the first one received. Set `ACCESS_CODE` when the instance is reachable by anyone but you.
 
+### Deploying the public instance
+
+`sage.innotel.tech` is an ordinary checkout of this repository on a host, run with the Compose file above. The
+**Deploy (web)** workflow (Actions → Run workflow, or `gh workflow run deploy-web.yml -R innotelinc/sage`) fast-forwards
+that checkout to a commit you choose, rebuilds the container there, and then reads the live origin back: the asset
+versions in its own `public/index.html` must be the ones the site is serving, so a restart that did not replace the
+files fails the run instead of reporting green. It needs three repository secrets — `DEPLOY_HOST`, `DEPLOY_USER` and
+`DEPLOY_SSH_KEY`, whose login can run `docker compose` in that checkout — and optionally a `DEPLOY_PATH` variable when
+the checkout is not at `/opt/sage`.
+
 ### Serving HTTPS
 
 Microphones and screen capture need a secure context, so a bare `http://192.168.x.x` address will not let a phone

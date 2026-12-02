@@ -1,0 +1,172 @@
+# Deploy the web app (sage.innotel.tech) from CI.
+#
+# The host serves this repository as a Compose stack; until now a release there
+# was a person running `git pull && docker compose up -d --build`. This does the
+# same thing over SSH on a dispatched run, and then reads the live origin back —
+# because a restarted container is not the same thing as a shipped change. The
+# site sat on styles.css?v=4.9.0 for a day after the stylesheet had moved on,
+# and nothing failed.
+#
+# Repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY (a key whose login
+# can run docker compose in the checkout).
+# Repository variable (optional): DEPLOY_PATH — the checkout on the host.
+
+name: Deploy (web)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch or tag to deploy
+        default: main
+        required: true
+      path:
+        description: Checkout on the host — blank uses the DEPLOY_PATH variable, then /opt/sage
+        default: ""
+        required: false
+      url:
+        description: Origin to check after the restart
+        default: https://sage.innotel.tech
+        required: true
+      check:
+        description: Read the live site back and fail when it is not serving this commit
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Pull, rebuild and read the origin back
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: The secrets this needs are set
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. Add it under Settings → Secrets and variables → Actions → Secrets."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: What is being deployed
+        id: target
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the key and the host entry
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned on first contact and strict afterwards: a deploy over an
+          # unverified host is an unverified deploy.
+          ssh-keyscan -T 10 -H "$DEPLOY_HOST" 2>/dev/null > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts || { echo "::error::could not read the host key of $DEPLOY_HOST"; exit 1; }
+          {
+            echo "Host sage-deploy"
+            echo "  HostName $DEPLOY_HOST"
+            echo "  User $DEPLOY_USER"
+            echo "  IdentityFile ~/.ssh/deploy_key"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+            echo "  BatchMode yes"
+            echo "  ServerAliveInterval 15"
+            echo "  ServerAliveCountMax 4"
+          } > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Pull and rebuild on the host
+        env:
+          WANT_PATH: ${{ inputs.path }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          dir="${WANT_PATH:-${DEPLOY_PATH:-/opt/sage}}"
+          ssh sage-deploy bash -s -- "$dir" "$SHA" <<'REMOTE'
+          set -euo pipefail
+          dir="$1"
+          target="$2"
+          command -v docker >/dev/null || { echo "docker is not on PATH for this login"; exit 1; }
+          docker compose version >/dev/null || { echo "docker compose v2 is not available on the host"; exit 1; }
+          cd "$dir"
+          echo "deploying ${target} in $(pwd)"
+          git fetch --prune origin
+          if ! git cat-file -e "${target}^{commit}" 2>/dev/null; then
+            git fetch origin "$target"
+          fi
+          # Fast-forward only: a checkout with local edits is a question for a
+          # person, and a deploy does not get to throw work away.
+          git merge --ff-only "$target"
+          git --no-pager log -1 --format='now on %h %s'
+          docker compose up -d --build
+          docker compose ps
+          REMOTE
+
+      - name: Read the origin back
+        if: ${{ inputs.check }}
+        env:
+          URL: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          url="${URL%/}"
+          # The asset versions this commit asks for, from its own index.html:
+          # the site has to be serving exactly these, not merely a 200.
+          want_css=$(grep -oE 'styles\.css\?v=[0-9.]+' public/index.html | head -1)
+          want_app=$(grep -oE 'app\.js\?v=[0-9.]+' public/index.html | head -1)
+          want_shell=$(grep -oE 'shell\.js\?v=[0-9.]+' public/index.html | head -1)
+          echo "expecting $want_css, $want_app, $want_shell"
+
+          ok=0
+          for attempt in $(seq 1 30); do
+            html=$(curl -fsS --max-time 20 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+              "$url/?deploy=${{ steps.target.outputs.short }}-$attempt" || true)
+            if printf '%s' "$html" | grep -qF "$want_css" \
+              && printf '%s' "$html" | grep -qF "$want_app" \
+              && printf '%s' "$html" | grep -qF "$want_shell"; then
+              ok=1
+              break
+            fi
+            echo "attempt $attempt: the origin is still serving an older build"
+            sleep 5
+          done
+
+          health=$(curl -fsS --max-time 20 "$url/api/health" || echo '<unreachable>')
+          echo "health: ${health:0:400}"
+          if [ "$ok" != 1 ]; then
+            echo "::error::$url is not serving $want_css — the container restarted but the new assets are not live. Check the checkout on the host, and any proxy or cache in front of it."
+            exit 1
+          fi
+          {
+            echo "### Deployed"
+            echo ""
+            echo "- commit: \`${{ steps.target.outputs.sha }}\`"
+            echo "- assets: $want_css, $want_app, $want_shell"
+            echo "- health: \`${health:0:300}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

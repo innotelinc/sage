@@ -206,6 +206,11 @@ a:hover { text-decoration: underline; }
   grid-template-columns: var(--rail) minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
+  /* The visual viewport, not the layout one: iOS shrinks the former when the
+     keyboard opens and leaves 100dvh at full height, so the bottom of every
+     panel — the composer included — sat underneath the keyboard. shell.js
+     keeps --sage-vh current, and this line keeps 100dvh as the fallback. */
+  height: var(--sage-vh, 100dvh);
 }
 
 .sidebar {
@@ -215,7 +220,7 @@ a:hover { text-decoration: underline; }
   display: flex;
   flex-direction: column;
   gap: var(--s4);
-  height: 100dvh;
+  height: var(--sage-vh, 100dvh);
   padding: var(--s4) var(--s3) calc(var(--s4) + var(--safe-b));
   background: var(--bg-elev);
   border-right: 1px solid var(--line);
@@ -356,6 +361,9 @@ a:hover { text-decoration: underline; }
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
   scroll-padding-top: var(--topbar);
+  /* Room at the end of the column, so the last field can be scrolled clear of
+     the keyboard instead of stopping flush against it. */
+  scroll-padding-bottom: calc(var(--s5) + 8px);
 }
 
 .topbar {
@@ -910,7 +918,7 @@ input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--brand); 
 /* ── dialogs ───────────────────────────────────────────────────── */
 dialog {
   width: min(600px, calc(100vw - 32px));
-  max-height: 86dvh;
+  max-height: min(86dvh, calc(var(--sage-vh, 100dvh) - 24px));
   padding: var(--s5);
   border: 1px solid var(--line);
   border-radius: var(--r5);
@@ -921,6 +929,15 @@ dialog {
 }
 dialog::backdrop { background: rgba(4, 6, 10, 0.62); backdrop-filter: blur(4px); }
 dialog h3 { margin-bottom: var(--s4); font-size: 18px; }
+/* Keyboard up: a centred dialog is centred on space the keyboard is covering,
+   which is how the field in Settings ended up behind it. Anchor to the top of
+   what is left, and let the dialog scroll in its own box. */
+body.sage-kb dialog {
+  inset-block-start: var(--sage-vt, 0px);
+  inset-block-end: auto;
+  margin-block: 0;
+  max-height: calc(var(--sage-vh, 100dvh) - 24px);
+}
 #settingsDialog { position: relative; }
 #screenDialog { max-width: 26rem; }
 
@@ -1065,7 +1082,10 @@ dialog h3 { margin-bottom: var(--s4); font-size: 18px; }
      so it would still cover the content on a phone — display:none cannot. */
   .sidebar {
     position: fixed;
-    inset: 0 auto 0 0;
+    inset: 0 auto auto 0;
+    /* The rail holds text fields (rename, new course), so it follows the visual
+       viewport too or the keyboard covers them. */
+    height: var(--sage-vh, 100dvh);
     width: min(84vw, 320px);
     display: none;
     overscroll-behavior: contain;
@@ -1126,7 +1146,7 @@ dialog h3 { margin-bottom: var(--s4); font-size: 18px; }
 dialog.sheet {
   width: min(720px, calc(100vw - 32px));
   max-width: 720px;
-  max-height: 88dvh;
+  max-height: min(88dvh, calc(var(--sage-vh, 100dvh) - 16px));
   padding: 0;
   border-radius: var(--r5);
   overflow: hidden;
@@ -1138,7 +1158,7 @@ dialog.sheet form {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  max-height: 88dvh;
+  max-height: min(88dvh, calc(var(--sage-vh, 100dvh) - 16px));
 }
 
 .sheet-hero {
