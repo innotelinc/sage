@@ -7,6 +7,15 @@ import { cacheNote, cacheOnly, describeCache, hashDoc, planCache, reconcileDocs,
 import { describeCapture, describeReply, directionOf, languageTag, trapFocusIndex } from './a11y.js';
 
 const $ = (id) => document.getElementById(id);
+
+/* The content column is the scroller, not the document: a view change has to
+   move the column or the reader stays where the last view left off. window
+   .scrollTo() is kept as the no-op fallback it now is. */
+function resetContentScroll() {
+  const col = document.querySelector('.content-col');
+  if (col) col.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0 });
+}
 import { searchCourses } from './search.js';
 import { gatherUnderstanding } from './understand.js';
 import {
@@ -5140,7 +5149,7 @@ function openTab(name) {
   if (document.activeElement?.classList?.contains('tab')) {
     document.getElementById(`tab-${name}`)?.focus({ preventScroll: true });
   }
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  resetContentScroll();
 }
 
 /*
@@ -5759,7 +5768,7 @@ function bind() {
     document.querySelectorAll('.panel').forEach((panel) => {
       panel.classList.toggle('active', panel.id === `tab-${tab.dataset.tab}`);
     });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    resetContentScroll();
     state.ui = { ...(state.ui || {}), tab: tab.dataset.tab };
     persist();
   });

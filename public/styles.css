@@ -108,6 +108,12 @@ html[data-theme='light'] {
 
 html, body { height: 100%; }
 
+/* The document is not the scroller: the content column is. A document that
+   scrolls under sticky chrome is what let the page travel past the shell's
+   borders on a phone, and it is why the drawer — a fixed 100dvh panel — sat
+   over a page that moved beneath it. */
+body { overflow: hidden; }
+
 html {
   /* A double tap is a tap, not a zoom. On a phone the page zoomed in and every
      measurement after it was off; pinch still zooms, which is the accessible
@@ -198,7 +204,8 @@ a:hover { text-decoration: underline; }
 .app-shell {
   display: grid;
   grid-template-columns: var(--rail) minmax(0, 1fr);
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
 }
 
 .sidebar {
@@ -338,8 +345,18 @@ a:hover { text-decoration: underline; }
 .icon-btn:hover { background: var(--surface-2); border-color: var(--line-strong); color: var(--text); }
 .icon-btn:active { transform: scale(0.96); }
 
-/* content column */
-.content-col { display: flex; flex-direction: column; min-width: 0; }
+/* content column — the one scroller. min-height:0 lets a grid item shrink
+   below its content so the overflow lands here instead of on the document. */
+.content-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-top: var(--topbar);
+}
 
 .topbar {
   position: sticky;
@@ -1051,6 +1068,7 @@ dialog h3 { margin-bottom: var(--s4); font-size: 18px; }
     inset: 0 auto 0 0;
     width: min(84vw, 320px);
     display: none;
+    overscroll-behavior: contain;
     box-shadow: var(--shadow-3);
   }
   body.nav-open .sidebar { display: flex; animation: drawer-in 0.2s var(--ease); }
@@ -1084,6 +1102,7 @@ dialog h3 { margin-bottom: var(--s4); font-size: 18px; }
 }
 
 @media print {
+  html, body, .app-shell, .content-col { height: auto; overflow: visible; }
   .sidebar, .topbar, .sidebar-foot, .net-banner, .toast, .actions, .capture-grid, .ask-row { display: none !important; }
   body { background: #fff; color: #000; }
   .result, .card { border-color: #ccc; box-shadow: none; }

@@ -44,7 +44,10 @@ jobs:
       - name: Add the Android platform
         run: |
           cp deploy/android/capacitor.config.json capacitor.config.json
-          npm install --no-audit --no-fund --no-save @capacitor/core @capacitor/cli @capacitor/android
+          # Pinned to match the iOS build; unpinned resolves a moving `latest`.
+          CAPACITOR=8.6.3
+          npm install --no-audit --no-fund --no-save \
+            "@capacitor/core@$CAPACITOR" "@capacitor/cli@$CAPACITOR" "@capacitor/android@$CAPACITOR"
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
           echo "generated:"; ls -1 android/app/src/main
