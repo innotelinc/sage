@@ -108,7 +108,13 @@ jobs:
         run: |
           if [ -z "$APPLE_TEAM_ID" ]; then echo "APPLE_TEAM_ID secret is missing"; exit 1; fi
           cp deploy/ios/capacitor.config.json capacitor.config.json
-          npm install --no-audit --no-fund --no-save @capacitor/core @capacitor/cli @capacitor/ios
+          # Pinned, not `latest`. 9.0.0 is what npm calls latest, and its Swift
+          # package — capacitor-swift-pm 9.0.0 — has no published tag, so the
+          # archive dies resolving dependencies before it compiles anything.
+          # These are the newest 8.x releases, whose package tags do exist.
+          CAPACITOR=8.6.3
+          npm install --no-audit --no-fund --no-save \
+            "@capacitor/core@$CAPACITOR" "@capacitor/cli@$CAPACITOR" "@capacitor/ios@$CAPACITOR"
           if [ ! -d ios ]; then npx cap add ios; fi
           npx cap sync ios
           # Capacitor loads only the plugins named in the config it generates from
