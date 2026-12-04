@@ -8,6 +8,12 @@
 # <dhunter@innotel.us> may ever be credited. Pairs with the pre-commit hook,
 # which guards the committed files themselves.
 #
+# The identity half of the policy lives here too: the address the commit will
+# be stamped with is checked against ALLOWED_IDENTITY_PATTERNS, because a
+# client whose user.email holds a typo (dhunter@inotel.us) would otherwise put
+# a stranger's address on every commit it makes, and neither the message rule
+# nor the staged-diff rule can see it.
+#
 # Install (enables the guard locally):
 #     git config core.hooksPath .githooks
 # setup.sh on a fresh install already does this.
@@ -21,6 +27,14 @@ HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$HOOK_DIR/guard-lib"
 
 say() { printf 'guard: %s\n' "$*"; }
+
+# The identity this commit will carry must be allowlisted. Runs before the
+# message check: a typo'd user.email is a broken setup, not a bad message.
+if ! { git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT; } \
+    | guard_identity_emails | guard_check_identities; then
+  say "commit blocked: the author/committer address is not allowlisted (expected Darnel Hunter <dhunter@innotel.us>)."
+  exit 1
+fi
 
 if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
   say "warning: no commit message file given — skipping message guard"

@@ -1,0 +1,19 @@
+9ce2520
+# Identity baseline — the commit before which the guard's identity rule did
+# not exist in this repository.
+#
+# The first line is the value the guard reads (a commit already reachable from
+# main); everything after it is explanation. The attribution guard workflow
+# scans author/committer addresses from here on, and reads this file rather
+# than .githooks/attribution-baseline because the two rules arrived at
+# different times: the content rule has been here since the imported history
+# before 40c9510, so its grandfather point is far older.
+#
+# Why a point of its own is needed: 07d89c8, the commit before the identity
+# rule arrived in 9ce2520, is stamped dhunter@inotel.us — one letter short of
+# the allowlisted dhunter@innotel.us. It is already-pushed history, and a
+# history rewrite to fix a letter is worse than grandfathering it. Commits
+# after 9ce2520 are held to the allowlist with no exemptions.
+#
+# Bump it only when history that predates the identity rule is imported;
+# never move it forward to excuse a commit made after that rule arrived.

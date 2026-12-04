@@ -10,7 +10,10 @@
 #
 # The actual patterns live in .githooks/guard-lib (shared with the local
 # commit-msg/pre-commit hooks), so this workflow just sources that file and
-# feeds it the streams above. It never inspects author/committer identity.
+# feeds it the streams above. The commits' own author and committer addresses
+# are checked too, against the same allowlist the local commit-msg hook applies:
+# content rules cannot see a typo'd user.email, and a client holding one stamps
+# every commit it makes.
 #
 # Every run also scans the whole reachable history — messages and every added
 # line — so a trailer that entered before the guard existed, or through a
@@ -20,6 +23,9 @@
 # the policy did not exist here in .githooks/attribution-baseline; the scan then
 # starts there. The file is per-repository state, not part of the vendored
 # guard, so it is deliberately absent from the drift check's file list.
+# The identity rule arrived later than that content policy, so it keeps its
+# own grandfather point in .githooks/identity-baseline: a commit stamped with
+# a typo'd address before the rule existed is not rewritten to fit it.
 # A self-test step first proves the guard still rejects and allows what it
 # must — including that the real pre-commit hook fires — so a silently
 # broken guard fails CI instead of passing everything.
@@ -134,6 +140,37 @@ jobs:
             git log --format=%B "$history_range" | guard_check_stream || fail=1
           fi
 
+          # ── 1b. Author/committer addresses in the range ──────────────
+          # A commit's identity is outside the content rules, so the same
+          # allowlist the local commit-msg hook applies is held here too: a
+          # client whose user.email was typo'd (dhunter@inotel.us) otherwise
+          # puts a stranger's address on every commit it makes and passes
+          # every other check. The before-SHA must also be an ancestor, or a
+          # force-push leaves the range unresolvable; that case falls back to
+          # the pushed head rather than dying under pipefail.
+          #
+          # This rule arrived later than the content policy, so its fallback
+          # scan starts at its own grandfather point (identity-baseline) and
+          # not at the older content baseline: a commit stamped with a typo'd
+          # address before the rule existed must not fail a scheduled run.
+          identity_range=HEAD
+          if [ -s .githooks/identity-baseline ]; then
+            identity_baseline="$(head -n 1 .githooks/identity-baseline | tr -d '[:space:]')"
+            if git cat-file -e "${identity_baseline}^{commit}" 2>/dev/null; then
+              identity_range="${identity_baseline}..HEAD"
+            fi
+          fi
+          if [ -n "$base" ] && [ -n "$head" ]; then
+            if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1 \
+               && git merge-base --is-ancestor "$base" "$head" >/dev/null 2>&1; then
+              git log --format='%ae%n%ce' "${base}..${head}" | guard_check_identities || fail=1
+            else
+              git log -1 --format='%ae%n%ce' "$head" | guard_check_identities || fail=1
+            fi
+          else
+            git log --format='%ae%n%ce' "$identity_range" | guard_check_identities || fail=1
+          fi
+
           # ── 2. PR title + body (content check only) ───────────────────
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
             { printf '%s\n' "${PR_TITLE:-}"; printf '%s\n' "${PR_BODY:-}"; } | guard_check_stream || fail=1
@@ -159,7 +196,7 @@ jobs:
           fi
 
           if [ "$fail" -ne 0 ]; then
-            echo "::error::Attribution guard failed — only Darnel Hunter <dhunter@innotel.us> may be credited."
+            echo "::error::Attribution guard failed — only Darnel Hunter <dhunter@innotel.us> may be credited, and every commit must carry an allowlisted author/committer address."
             exit 1
           fi
           echo "attribution guard: clean"

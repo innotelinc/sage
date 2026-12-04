@@ -39,6 +39,20 @@ jobs:
       - name: No scratch files in the repository root
         run: node scripts/check-scratch.mjs
 
+  guard:
+    name: The identity rule fires
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # The policy's content rules cannot see a commit's author or committer
+      # address, and a client with a typo'd user.email stamps every commit it
+      # makes. Both the hook and the workflow's range rule are run here.
+      - name: A typo'd committed address is refused
+        run: node scripts/test-guard-identity.mjs
+
   syntax:
     name: Server parses
     runs-on: ubuntu-latest
