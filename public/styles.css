@@ -221,7 +221,9 @@ a:hover { text-decoration: underline; }
   flex-direction: column;
   gap: var(--s4);
   height: var(--sage-vh, 100dvh);
-  padding: var(--s4) var(--s3) calc(var(--s4) + var(--safe-b));
+  /* Same inset as the top bar: on a phone the rail is a drawer that also starts
+     at the screen's top edge, so its logo and close button sat under the island. */
+  padding: calc(var(--s4) + var(--safe-t)) var(--s3) calc(var(--s4) + var(--safe-b));
   background: var(--bg-elev);
   border-right: 1px solid var(--line);
   overflow-y: auto;
@@ -360,7 +362,7 @@ a:hover { text-decoration: underline; }
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
-  scroll-padding-top: var(--topbar);
+  scroll-padding-top: calc(var(--topbar) + var(--safe-t));
   /* Room at the end of the column, so the last field can be scrolled clear of
      the keyboard instead of stopping flush against it. */
   scroll-padding-bottom: calc(var(--s5) + 8px);
@@ -373,8 +375,12 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   gap: var(--s4);
-  min-height: var(--topbar);
-  padding: 0 var(--s5);
+  /* On an installed iPhone app the page runs edge to edge (viewport-fit=cover,
+     black-translucent status bar), so row zero of this bar sat under the
+     Dynamic Island and the menu button could not be tapped. The inset is part
+     of the bar's own height, so content below it stays where it was. */
+  min-height: calc(var(--topbar) + var(--safe-t));
+  padding: var(--safe-t) var(--s5) 0;
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(16px) saturate(160%);
   border-bottom: 1px solid var(--line);
