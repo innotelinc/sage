@@ -31,8 +31,8 @@ Two facts decide most of the work:
 - **Sage's 1.0 was rejected on 8 Dec under 2.1(b)**: the reviewer could not find the
   session products, and the Paid Apps Agreement is not offered on the account at all. It
   goes back as a free app with no in-app purchase; the three products stay
-  `READY_TO_SUBMIT` for 1.1. The plan, the reply and the switch 1.1 has to move are in
-  section 1.
+  `READY_TO_SUBMIT` for 1.1, though their review versions are spent (section 1). The
+  plan, the reply and the switch 1.1 has to move are in section 1.
 - **AthenIQ went to review once, was rejected, and was resubmitted — the resubmission
   was approved** (1.0.0, build 3, `READY_FOR_SALE`). The rejection left an item in the
   submission marked `REJECTED`, and the resubmission is what resolved it.
@@ -118,6 +118,31 @@ held $19.99, which is why the review message quoted the higher number.
 Consumables, no subscription, no auto-renewal. `publishForReview` refuses to submit
 unless the draft holds one more item than the product count — which is why the count
 is the thing to check, not the presence of the version.
+
+#### The versions are spent — 1.1 must redo them
+
+`READY_TO_SUBMIT` is the product's state; the thing Apple reviews is the IAP **version**,
+and all three of those read `DEVELOPER_REJECTED` on 8 Dec. That is our own withdrawal,
+not the reviewer's, and the runs bracket it:
+
+- 04:02, run 47983462475: `trial READY_TO_SUBMIT · version READY_FOR_REVIEW`, and the same
+  for `standard` and `intensive`.
+- 04:34, run 47987537717: `-f withdraw=true` canceled `d8ce2362…`, the submission all
+  three versions sat in.
+- Later on 8 Dec, run 48009973860: all three read `version DEVELOPER_REJECTED`.
+
+So a later run must not read "three products, `READY_TO_SUBMIT`" as "ready to attach".
+A version the developer withdrew does not go back into review as it stands, and the
+submission that carried it is the one Apple would not take. 1.1 has to give each product
+a **fresh version**, submit it, and watch it reach `WAITING_FOR_REVIEW` **before** the
+1.1 app version is submitted alongside them — `-f iap_status=true` prints
+`version <state>` for each product, which is the read that catches this. If a product
+still shows `DEVELOPER_REJECTED` or `REJECTED` at that point, the version has to be
+re-created on the product's page in App Store Connect, not re-added to a submission.
+
+What the withdrawal did **not** cost: prices ($3.00 / $9.00 / $19.99), localizations,
+availability (175 territories) and review screenshots live on the product, and the 8 Dec
+read still showed them intact. Only the review versions have to be made again.
 
 ### Screenshots
 
@@ -208,7 +233,9 @@ and were in the submission.
 is nothing for the Account Holder to sign — so sessions cannot be sold and App Review
 cannot be shown a purchase StoreKit will not answer. The support request in
 `docs/apple-support-paid-apps.md` goes out, and 1.0 goes back as a free app with the
-purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
+purchase removed; the three products stay `READY_TO_SUBMIT` for 1.1, though the IAP
+versions they were judged under do not survive the withdrawal — see "The versions are
+spent" below.
 
 **What that changes in the repository**
 
@@ -276,8 +303,9 @@ account or login" literal.
 
 **For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
 `PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
-Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → build 1.1,
-attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
+Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → give each product a fresh IAP version and get it to
+`WAITING_FOR_REVIEW` (all three read `DEVELOPER_REJECTED`; see "The versions are spent")
+→ build 1.1, attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
 work before that reply is sent: the reviewer will try it.
 
 ---
