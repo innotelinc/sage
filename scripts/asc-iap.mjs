@@ -16,6 +16,7 @@
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { localizationPlan } from './iap-localization.mjs';
 
 const API = 'https://api.appstoreconnect.apple.com';
 const BUNDLE = (process.env.APPLE_BUNDLE_ID || 'us.innotel.sage').trim();
@@ -536,31 +537,27 @@ async function freshVersions(iap) {
 
 async function ensureLocalization(id, plan) {
   const list = await optional(`/v2/inAppPurchases/${id}/inAppPurchaseLocalizations?limit=50`);
-  const found = (list?.data || []).find((item) => String(item.attributes?.locale || '').toLowerCase() === 'en-us');
-  if (found) {
-    // An existing row is not a correct one: the trial's stored en-US copy read
-    // "A 15-minute study session." while PLANS says something else, and only the row's
-    // existence was ever checked. Compare the text and PATCH what differs.
-    const storedName = String(found.attributes?.name ?? '');
-    const storedDescription = String(found.attributes?.description ?? '');
-    const nameOff = storedName !== plan.name;
-    const descriptionOff = storedDescription !== plan.description;
-    if (!nameOff && !descriptionOff) {
-      console.log(`    localization · already there · "${storedName}" / "${storedDescription}"`);
-      return;
-    }
-    await call('PATCH', `/v2/inAppPurchaseLocalizations/${found.id}`, {
+  const step = localizationPlan(list?.data, plan);
+  if (step.action === 'keep') {
+    console.log(`    localization · already there · "${step.storedName}" / "${step.storedDescription}"`);
+    return;
+  }
+  if (step.action === 'patch') {
+    // An existing row is not a correct one. PATCH only what differs and say so.
+    await call('PATCH', `/v2/inAppPurchaseLocalizations/${step.id}`, {
       data: {
         type: 'inAppPurchaseLocalizations',
-        id: found.id,
-        attributes: { name: plan.name, description: plan.description },
+        id: step.id,
+        attributes: { name: step.name, description: step.description },
       },
     });
     console.log(
       '    localization · en-US corrected · ' +
         [
-          nameOff ? `name "${storedName}" → "${plan.name}"` : `name kept "${storedName}"`,
-          descriptionOff ? `description "${storedDescription}" → "${plan.description}"` : `description kept "${storedDescription}"`,
+          step.nameChanged ? `name "${step.storedName}" → "${step.name}"` : `name kept "${step.storedName}"`,
+          step.descriptionChanged
+            ? `description "${step.storedDescription}" → "${step.description}"`
+            : `description kept "${step.storedDescription}"`,
         ].join(' · ')
     );
     return;

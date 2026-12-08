@@ -17,6 +17,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleIap, iapConfig, verifySignedTransaction } from '../src/iap.mjs';
+import { localizationPlan } from './iap-localization.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'sage-iap-'));
 // A trial is recorded on disk, so a test run gets its own ledger: without this the
@@ -341,6 +342,39 @@ await check('a failing mint service is reported, not swallowed', async () => {
   });
   expect(result.status === 502, `answered ${result.status}`);
   expect(/billing is down/.test(result.body.message || ''), 'the reason was lost');
+});
+
+/* ------------------------------------------------- the App Store copy comparison */
+
+const trialPlan = { name: 'Sage Trial Session', description: 'A five-minute trial session, once per person.' };
+
+await check('an en-US row that already matches is kept, not patched', async () => {
+  const step = localizationPlan(
+    [{ id: 'loc-matching', attributes: { locale: 'en-US', name: trialPlan.name, description: trialPlan.description } }],
+    trialPlan,
+  );
+  expect(step.action === 'keep', `wanted keep, got ${step.action}`);
+  expect(step.id === 'loc-matching', 'the row it would leave alone is not the one it found');
+});
+
+await check('the trial copy Apple actually held is patched to the intended text', async () => {
+  const step = localizationPlan(
+    [{ id: 'loc-stale', attributes: { locale: 'en-US', name: trialPlan.name, description: 'A 15-minute study session.' } }],
+    trialPlan,
+  );
+  expect(step.action === 'patch', `wanted patch, got ${step.action}`);
+  expect(step.id === 'loc-stale', 'the wrong row was not the one targeted');
+  expect(step.description === trialPlan.description, 'the patch does not carry the intended description');
+  expect(step.descriptionChanged === true, 'the description change was not recorded');
+  expect(step.nameChanged === false, 'a name that matched was reported as changed');
+});
+
+await check('a product with no en-US row gets one created, not patched', async () => {
+  expect(localizationPlan([], trialPlan).action === 'create', 'no row did not mean create');
+  expect(
+    localizationPlan([{ id: 'loc-fr', attributes: { locale: 'fr-FR', name: 'Sage', description: 'x' } }], trialPlan).action === 'create',
+    'a French row was taken for the English one',
+  );
 });
 
 await new Promise((resolve) => server.close(resolve));
