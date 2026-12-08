@@ -368,6 +368,18 @@ async function reportProductStatus(app, iap) {
       `/v2/inAppPurchases/${found.id}/iapPriceSchedule?include=manualPrices,automaticPrices`
     ).catch(() => null);
     const base = schedule?.data?.relationships?.baseTerritory?.data?.id;
+    // The number Apple actually holds, not the number the plans ask for: the schedule's
+    // first manual price names a price point, and the point carries what a buyer is
+    // charged. Everything logged about price so far only said "a schedule already
+    // exists", which is how a $19.00 in the docs and a $19.99 in review coexisted.
+    const manualRows = schedule?.data?.id
+      ? await optional(
+          `/v1/inAppPurchasePriceSchedules/${schedule.data.id}/manualPrices?include=inAppPurchasePricePoint&limit=200&fields[inAppPurchasePricePoints]=customerPrice`
+        ).catch(() => null)
+      : null;
+    const basePointId = manualRows?.data?.[0]?.relationships?.inAppPurchasePricePoint?.data?.id;
+    const basePrice =
+      (manualRows?.included || []).find((point) => point.id === basePointId)?.attributes?.customerPrice || null;
     // The include above is paged, so the counts come from the relationship endpoints:
     // a schedule that prices a handful of storefronts answers the others with nothing.
     const manual = schedule?.data?.id
@@ -376,8 +388,9 @@ async function reportProductStatus(app, iap) {
     const automatic = schedule?.data?.id
       ? await countPrices(schedule.data.id, 'automaticPrices').catch(() => null)
       : null;
+    const held = basePrice ? `$${Number(basePrice).toFixed(2)} ${base || TERRITORY}` : 'price unreadable';
     const priced = schedule?.data
-      ? `priced · ${manual ?? '?'} manual${base ? ` (base ${base})` : ''}, ${automatic ?? '?'} automatic`
+      ? `priced · ${held} · ${manual ?? '?'} manual${base ? ` (base ${base})` : ''}, ${automatic ?? '?'} automatic`
       : 'priced · NO PRICE SCHEDULE';
     // The availability relationship carries no rows on its own and an `include` page
     // stops at ten, but the price schedule already lists one row per storefront: that
@@ -391,6 +404,7 @@ async function reportProductStatus(app, iap) {
       onSale: Boolean(availability?.data),
       territories: priceRows ?? (typeof territories === 'number' ? territories : null),
       priced: Boolean(schedule?.data),
+      price: basePrice ? Number(basePrice) : null,
     });
     console.log(
       `  ${plan.productId.padEnd(38)} ${String(found.attributes?.state || 'unknown')} · version ${latest} · ` +
@@ -1313,38 +1327,9 @@ async function addProducts(app, submissionId) {
   }
 }
 
-/**
- * A rejected item outlives the rejection: it stays REJECTED inside its submission and
- * pins the version there, so Apple refuses to let the version join another submission
- * ("Item is already present in another reviewSubmission") and refuses to submit the one
- * that holds it. PATCH resolved=true on the item is the API form of the web UI's
- * Resolve, and it is what puts a rejected version back within reach of a resubmission.
- * This only runs as part of a write path (`attach`/`listing`/`publish`), never on a
- * read-only status run.
- */
-async function resolveRejectedItems(app) {
-  const subs = await draftsFor(app).catch(() => []);
-  for (const sub of subs || []) {
-    if (sub.attributes?.state !== 'UNRESOLVED_ISSUES') continue;
-    const items = await call('GET', `/v1/reviewSubmissions/${sub.id}/items?limit=50`).catch(() => null);
-    for (const row of items?.data || []) {
-      if (row.attributes?.state !== 'REJECTED') continue;
-      try {
-        await call('PATCH', `/v1/reviewSubmissionItems/${row.id}`, {
-          data: { type: 'reviewSubmissionItems', id: row.id, attributes: { resolved: true } },
-        });
-        console.log(`  rejected · item ${row.id} resolved in submission ${sub.id}`);
-      } catch (error) {
-        console.log(`  rejected · item ${row.id} refused: ${error.message}`);
-        if (error.data) console.log(`  rejected · it said: ${JSON.stringify(error.data).slice(0, 600)}`);
-      }
-    }
-  }
-}
 
 /** One submission holding the version and the products, with any refusal spelled out. */
 async function placeInSubmission(app, version) {
-  await resolveRejectedItems(app);
   const subs = await call('GET', `/v1/reviewSubmissions?filter[app]=${app}&limit=10`);
   const drafts = (subs?.data || []).filter((d) => d.attributes?.state === 'READY_FOR_REVIEW');
   for (const draft of [...drafts]) {
@@ -1815,18 +1800,18 @@ async function withdrawReview(app) {
 }
 
 async function publishForReview(app) {
-  await resolveRejectedItems(app);
   const drafts = await draftsFor(app);
   // The submission worth submitting is the one holding items: an empty draft outlives a
   // failed attempt and cannot be deleted (DELETE is not an allowed operation on
   // reviewSubmissions), so picking the first candidate by state would submit nothing.
-  // A rejected submission is only ever found here to be refused — see the free branch
-  // below, which sends the caller down the one route Apple accepts.
+  // A rejected submission is not a candidate: Apple keeps it in UNRESOLVED_ISSUES and
+  // will not submit it again, so it is refused below with the withdraw route instead.
   let open = null;
   let count = 0;
+  const rejected = (drafts || []).find((item) => item.attributes?.state === 'UNRESOLVED_ISSUES');
   for (const candidate of drafts || []) {
     const state = candidate.attributes?.state;
-    if (!['READY_FOR_REVIEW', 'UNRESOLVED_ISSUES'].includes(state)) continue;
+    if (state !== 'READY_FOR_REVIEW') continue;
     const held = await call('GET', `/v1/reviewSubmissions/${candidate.id}/items?limit=50`).catch(() => null);
     const heldCount = (held?.data || []).length;
     console.log(`  publish · submission ${candidate.id} · ${state} · ${heldCount} item(s)`);
@@ -1837,7 +1822,12 @@ async function publishForReview(app) {
     }
   }
   if (!open) {
-    console.log('  publish · refused: no submission holds the version');
+    if (rejected) {
+      console.log(`  publish · refused: submission ${rejected.id} was rejected and still holds its items`);
+      console.log('  publish · fix · -f withdraw=true, then -f free=true to place the version again, then publish');
+    } else {
+      console.log('  publish · refused: no submission holds the version');
+    }
     return false;
   }
   console.log(`  publish · using ${open.id} · ${count} item(s)`);
