@@ -17,6 +17,10 @@ on:
         description: Print each session product's state, version state and territory availability (read-only)
         type: boolean
         default: false
+      fresh_version:
+        description: Create a fresh draft IAP version for every product whose newest version is rejected (writes to App Store Connect)
+        type: boolean
+        default: false
       release_check:
         description: Fail when the build attached to the version is older than the newest valid build (read-only)
         type: boolean
@@ -90,6 +94,7 @@ jobs:
           APP_STORE_CREATIVE: ${{ inputs.creative }}
           APP_STORE_PROBE: ${{ inputs.probe }}
           IAP_STATUS: ${{ inputs.iap_status }}
+          FRESH_VERSION: ${{ inputs.fresh_version }}
           RELEASE_CHECK: ${{ inputs.release_check }}
           SAGE_SITE: https://sage.innotel.tech
           APP_STORE_SHOTS_PHONE: deploy/ios/store-phone

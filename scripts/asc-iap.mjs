@@ -42,6 +42,7 @@ const SHOT_DIR = (process.env.APP_STORE_SHOTS || '').trim();
 const PROBE = /^(1|true|yes)$/i.test(String(process.env.APP_STORE_PROBE || ''));
 /** Read-only: print what the store holds for each session, then stop. */
 const IAP_STATUS = /^(1|true|yes)$/i.test(String(process.env.IAP_STATUS || ''));
+const FRESH_VERSION = /^(1|true|yes)$/i.test(String(process.env.FRESH_VERSION || ''));
 const RELEASE_CHECK = /^(1|true|yes)$/i.test(String(process.env.RELEASE_CHECK || ''));
 const SHOT_DIR_DUO = (process.env.APP_STORE_SHOTS_DUO || '').trim();
 /** Certificates are team-wide and capped, so they are handled before any app lookup. */
@@ -374,7 +375,7 @@ async function reportProductStatus(app, iap) {
     const shot = images?.data?.[0];
     const shotAttrs = productShot?.data?.attributes || null;
     const copy =
-      `copy · ${locList.length ? locList.map((item) => `${item.attributes?.locale || '?'} "${item.attributes?.name || ''}" desc ${String(item.attributes?.description || '').length} chars`).join(', ') : 'NONE'}` +
+      `copy · ${locList.length ? locList.map((item) => `${item.attributes?.locale || '?'} "${item.attributes?.name || ''}" desc "${String(item.attributes?.description || '')}"`).join(', ') : 'NONE'}` +
       ` · version image ${shot ? `${shot.attributes?.fileName || 'file'} uploaded=${Boolean(shot.attributes?.uploaded)}` : 'NONE'}` +
       ` · product screenshot ${shotAttrs ? JSON.stringify(shotAttrs).slice(0, 160) : 'NONE'}`;
     const availability = await optional(`/v2/inAppPurchases/${found.id}/inAppPurchaseAvailability`).catch(() => null);
@@ -491,6 +492,46 @@ async function ensureVersion(id) {
   });
   console.log('    version · draft created');
   return made.data.id;
+}
+
+/**
+ * A rejected or withdrawn version is read-only, and ensureVersion() hands the newest one
+ * back rather than minting another — so giving a spent product a fresh version is its own
+ * call: POST /v1/inAppPurchaseVersions, once per product, with the product id.
+ */
+async function freshVersions(iap) {
+  let made = 0;
+  for (const plan of PLANS) {
+    const found = iap.get(plan.productId);
+    if (!found) {
+      console.log(`  ${plan.productId} · MISSING — there is no product to version`);
+      continue;
+    }
+    const versions = (await optional(`/v2/inAppPurchases/${found.id}/versions?limit=50`))?.data || [];
+    const newest = versions.slice().sort((a, b) => (b.attributes?.version || 0) - (a.attributes?.version || 0))[0];
+    const state = String(newest?.attributes?.state || 'no version');
+    if (!['DEVELOPER_REJECTED', 'REJECTED'].includes(state)) {
+      console.log(`  ${plan.productId} · newest version ${state} — a fresh one is not needed`);
+      continue;
+    }
+    const created = await call('POST', '/v1/inAppPurchaseVersions', {
+      data: {
+        type: 'inAppPurchaseVersions',
+        relationships: { inAppPurchase: { data: { type: 'inAppPurchases', id: found.id } } },
+      },
+    });
+    const next = created?.data;
+    console.log(
+      `  ${plan.productId} · version ${next?.attributes?.version ?? '?'} · ${next?.attributes?.state || 'created'}` +
+        ` (was ${state}) · id ${next?.id || '?'}`
+    );
+    made += 1;
+  }
+  console.log(
+    made
+      ? `\nfresh versions · ${made} created — each needs its localization and review image before it is submitted`
+      : '\nfresh versions · nothing to do'
+  );
 }
 
 async function ensureLocalization(id, plan) {
@@ -2228,6 +2269,12 @@ if (IAP_STATUS) {
     '  agreements · an unsigned row is the usual reason StoreKit answers with no products at all.' +
       ' The Account Holder signs it at Business → Agreements → Paid Apps → View and Agree to Terms.'
   );
+  process.exit(0);
+}
+
+if (FRESH_VERSION) {
+  console.log('Fresh IAP versions (only where the newest version is rejected):');
+  await freshVersions(iap);
   process.exit(0);
 }
 
