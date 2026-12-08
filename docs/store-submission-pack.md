@@ -148,11 +148,16 @@ screenshot for each product):
   territory, on sale in 175 territories.
 - **Localizations** do not live on the product — they live on the version — and the
   withdrawn version still returns one each: `en-US` with the right display name (`Sage
-  Trial Session`, `Sage Standard Session`, `Sage Intensive Session`). The descriptions
-  read 26, 35 and 35 characters. Standard's and intensive's match the length of their
-  `PLANS` text (35 each); the trial's is 26 against the 45 of *A five-minute trial
-  session, once per person.* — so that stored description is **not** what the script
-  would send today, and it has to be read before 1.1 trusts it.
+  Trial Session`, `Sage Standard Session`, `Sage Intensive Session`). The descriptions read back
+  (run 48017332020) as:
+  - trial: *A 15-minute study session.* — wrong for a five-minute trial, and not the
+    *A five-minute trial session, once per person.* that `PLANS` sends.
+  - standard: *A 15-minute session, more messages.* — matches `PLANS`.
+  - intensive: *A 15-minute session, most messages.* — matches `PLANS`.
+
+  So the trial's stored copy has to be corrected on the new version. `ensureLocalization()`
+  will not do it: it only asks whether an `en-US` row exists, so it skips a version whose
+  text is wrong.
 - **The review image** is not on the version at all (`version image NONE`), because
   `ensureScreenshot()` uploads through the deprecated product-level path. There it
   survives: 456,779 bytes, checksum `1b882d9c…`, with an `imageAsset`, on all three. So
@@ -182,13 +187,21 @@ Content-Type: application/json
 
 The answer carries the new version's `id` and `state: PREPARE_FOR_SUBMISSION`; every later
 step — localization, image, submission — references that new id, not the product.
-`scripts/asc-iap.mjs` already issues this exact request inside `ensureVersion()`, but only
-when a product has **no** version: with a withdrawn newest version it returns that id
-instead, so `-f submit=true` on its own will not mint one. There is no workflow input that
-runs just this call, which is why the request is written out here; confirm the result with
-`gh workflow run asc-iap.yml -f iap_status=true` and look for `PREPARE_FOR_SUBMISSION`.
-These three calls have **not** been sent — creating drafts ahead of 1.1 is 1.1's first
-step, not part of the free 1.0.
+The workflow runs that request for all three products in one command:
+
+```
+gh workflow run asc-iap.yml -f fresh_version=true
+```
+
+It creates a draft only where the newest version is `DEVELOPER_REJECTED` or `REJECTED`
+(it says so and does nothing for a product whose version is fine), prints each new
+version's number, state and id, and then exits — no price, localization, image or
+submission is touched, so each new id still has to be given its copy and review image.
+`-f submit=true` is not a substitute: the `ensureVersion()` on that path hands back the
+newest existing version rather than minting one, which is why this is a separate input.
+Confirm with `gh workflow run asc-iap.yml -f iap_status=true` and look for
+`PREPARE_FOR_SUBMISSION`. `fresh_version` has **not** been run: creating drafts ahead of
+1.1 is 1.1's first step, not part of the free 1.0.
 
 ### Screenshots
 
@@ -349,9 +362,10 @@ account or login" literal.
 
 **For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
 `PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
-Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → create a fresh version per product with the request in "The versions are spent",
-re-attach its localization and review image, and get it to `WAITING_FOR_REVIEW` (all
-three read `DEVELOPER_REJECTED`)
+Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → `gh workflow run asc-iap.yml -f fresh_version=true` (all three versions read
+`DEVELOPER_REJECTED`), fix the trial's stored *A 15-minute study session.*, attach each
+localization and review image to the new version id, and get it to
+`WAITING_FOR_REVIEW`
 → build 1.1, attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
 work before that reply is sent: the reviewer will try it.
 
