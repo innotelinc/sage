@@ -536,9 +536,33 @@ async function freshVersions(iap) {
 
 async function ensureLocalization(id, plan) {
   const list = await optional(`/v2/inAppPurchases/${id}/inAppPurchaseLocalizations?limit=50`);
-  const has = (list?.data || []).some((item) => String(item.attributes?.locale || '').toLowerCase() === 'en-us');
-  if (has) {
-    console.log('    localization · already there');
+  const found = (list?.data || []).find((item) => String(item.attributes?.locale || '').toLowerCase() === 'en-us');
+  if (found) {
+    // An existing row is not a correct one: the trial's stored en-US copy read
+    // "A 15-minute study session." while PLANS says something else, and only the row's
+    // existence was ever checked. Compare the text and PATCH what differs.
+    const storedName = String(found.attributes?.name ?? '');
+    const storedDescription = String(found.attributes?.description ?? '');
+    const nameOff = storedName !== plan.name;
+    const descriptionOff = storedDescription !== plan.description;
+    if (!nameOff && !descriptionOff) {
+      console.log(`    localization · already there · "${storedName}" / "${storedDescription}"`);
+      return;
+    }
+    await call('PATCH', `/v2/inAppPurchaseLocalizations/${found.id}`, {
+      data: {
+        type: 'inAppPurchaseLocalizations',
+        id: found.id,
+        attributes: { name: plan.name, description: plan.description },
+      },
+    });
+    console.log(
+      '    localization · en-US corrected · ' +
+        [
+          nameOff ? `name "${storedName}" → "${plan.name}"` : `name kept "${storedName}"`,
+          descriptionOff ? `description "${storedDescription}" → "${plan.description}"` : `description kept "${storedDescription}"`,
+        ].join(' · ')
+    );
     return;
   }
   const version = await ensureVersion(id);
