@@ -36,7 +36,7 @@ Build numbers move; the plan does not. Install whichever build is attached to ve
 ## 2 · The purchase (the one that has failed so far)
 
 1. Settings (gear) → **Session**. Three plans are listed with the App Store's own prices
-   ($3.00 / $9.00 / $19.00 in the US storefront) and the minutes each buys — the trial says
+   ($3.00 / $9.00 / $19.99 in the US storefront) and the minutes each buys — the trial says
    five.
 2. Choose the trial, then **Buy with the App Store**. Apple's sheet appears with the
    product name and price.

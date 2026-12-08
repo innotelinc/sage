@@ -222,7 +222,7 @@ const PLANS = [
     referenceName: 'Sage Intensive Session',
     name: 'Sage Intensive Session',
     description: 'A 15-minute session, most messages.',
-    price: '19.00',
+    price: '19.99',
   },
 ];
 

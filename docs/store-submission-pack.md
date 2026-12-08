@@ -109,7 +109,11 @@ hand-edited field.
 | --- | --- | --- |
 | `us.inotell.sage.session.trial` | USD 3.00 | 5 minutes, once per person and connection |
 | `us.inotell.sage.session.standard` | USD 9.00 | 15 minutes |
-| `us.inotell.sage.session.intensive` | USD 19.00 | 15 minutes |
+| `us.inotell.sage.session.intensive` | USD 19.99 | 15 minutes |
+
+Prices are what Apple's price schedule holds, read back on 8 Dec: $3.00 and $9.00 as
+written, and the intensive session at $19.99 — the repository said $19.00 while Apple
+held $19.99, which is why the review message quoted the higher number.
 
 Consumables, no subscription, no auto-renewal. `publishForReview` refuses to submit
 unless the draft holds one more item than the product count — which is why the count
@@ -140,19 +144,28 @@ names, and attach a new build if the app itself changed (a new build can only be
 attached to a version that is not in review, so that path starts with `-f
 withdraw=true`).
 
-The submission is reused, not replaced. A rejected item stays `REJECTED` and pins the
-version: Apple then refuses it in any other submission (`Item is already present in
-another reviewSubmission`) and refuses the old one too. `PATCH
-/v1/reviewSubmissionItems/{id}` with `{"resolved": true}` is the API form of the web
-UI's Resolve, and `scripts/asc-iap.mjs` now issues it before it places the version or
-submits the draft, so publishing works again after a rejection:
+A rejected submission is canceled, not edited. Its item stays `REJECTED`, Apple answers
+*Item was already submitted* to every delete, and it keeps the version pinned to that
+submission (`Item is already present in another reviewSubmission` anywhere else), so
+nothing can be repaired in place. The route `scripts/asc-iap.mjs` keeps is three runs:
 
 ```
-gh workflow run asc-iap.yml -f publish=true
+gh workflow run asc-iap.yml -f withdraw=true            # cancel the rejected submission
+gh workflow run asc-iap.yml -f free=true                # place the version in a fresh one
+gh workflow run asc-iap.yml -f free=true -f publish=true
 ```
 
-Nothing is in review now, so no withdrawal is needed. A refusal there means the draft
-lost an item, not that the build is wrong — read the count line first.
+`withdraw` cancels a submission in `UNRESOLVED_ISSUES` as well — the 8 Dec run canceled
+`d8ce2362…` in exactly that state, without anything being resolved first — and `publish`
+now refuses any submission that is not `READY_FOR_REVIEW`, naming the withdraw run
+instead of handing Apple a request it answers with an error. Resolving the item (`PATCH
+/v1/reviewSubmissionItems/{id}` with `{"resolved": true}`) was tried on 8 Dec and removed
+from the script: it changed nothing the route needed, and the submit that worked found
+nothing left to resolve.
+
+Nothing is in review now for a fresh attempt, and 1.0's current pass needs none of this.
+A refusal there means the draft lost an item, not that the build is wrong — read the
+count line first.
 
 ### What App Review said on 8 Dec — Guideline 2.1(b), information needed
 
@@ -503,6 +516,7 @@ Rules that cost a cycle each if forgotten:
   submission (`PATCH canceled: true`), which leaves the version `DEVELOPER_REJECTED`
   with its wells open — the state Sage was in on 18 Nov — and then resubmitting.
 - **A rejected item outlives the rejection.** It stays `REJECTED` inside the
-  submission and pins the version until it is resolved; no retry clears it.
+  submission and pins the version until the submission is canceled; no retry and no
+  resolve clears it.
 - **An approved version never accepts new screenshots.** Once 1.1 for Mintmark is
   approved, any further art change rides a 1.2.
