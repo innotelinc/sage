@@ -1307,8 +1307,38 @@ async function addProducts(app, submissionId) {
   }
 }
 
+/**
+ * A rejected item outlives the rejection: it stays REJECTED inside its submission and
+ * pins the version there, so Apple refuses to let the version join another submission
+ * ("Item is already present in another reviewSubmission") and refuses to submit the one
+ * that holds it. PATCH resolved=true on the item is the API form of the web UI's
+ * Resolve, and it is what puts a rejected version back within reach of a resubmission.
+ * This only runs as part of a write path (`attach`/`listing`/`publish`), never on a
+ * read-only status run.
+ */
+async function resolveRejectedItems(app) {
+  const subs = await draftsFor(app).catch(() => []);
+  for (const sub of subs || []) {
+    if (sub.attributes?.state !== 'UNRESOLVED_ISSUES') continue;
+    const items = await call('GET', `/v1/reviewSubmissions/${sub.id}/items?limit=50`).catch(() => null);
+    for (const row of items?.data || []) {
+      if (row.attributes?.state !== 'REJECTED') continue;
+      try {
+        await call('PATCH', `/v1/reviewSubmissionItems/${row.id}`, {
+          data: { type: 'reviewSubmissionItems', id: row.id, attributes: { resolved: true } },
+        });
+        console.log(`  rejected · item ${row.id} resolved in submission ${sub.id}`);
+      } catch (error) {
+        console.log(`  rejected · item ${row.id} refused: ${error.message}`);
+        if (error.data) console.log(`  rejected · it said: ${JSON.stringify(error.data).slice(0, 600)}`);
+      }
+    }
+  }
+}
+
 /** One submission holding the version and the products, with any refusal spelled out. */
 async function placeInSubmission(app, version) {
+  await resolveRejectedItems(app);
   const subs = await call('GET', `/v1/reviewSubmissions?filter[app]=${app}&limit=10`);
   const drafts = (subs?.data || []).filter((d) => d.attributes?.state === 'READY_FOR_REVIEW');
   for (const draft of [...drafts]) {
@@ -1771,6 +1801,7 @@ async function withdrawReview(app) {
 }
 
 async function publishForReview(app) {
+  await resolveRejectedItems(app);
   const drafts = await draftsFor(app);
   const open = (drafts || []).find((item) => item.attributes?.state === 'READY_FOR_REVIEW');
   if (!open) {

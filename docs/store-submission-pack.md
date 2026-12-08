@@ -7,10 +7,10 @@ would be sent, not estimated.
 Nothing here submits anything. The last line of each section is the one command that
 does, and it is deliberately the only place `publish` / `submit` appears.
 
-Both iOS apps have since gone in and cleared: AthenIQ's 1.0.0 was approved and released
-with build 3, Mintmark's 1.1 is on sale with build 14, and Sage's 1.0 is queued as
-`WAITING_FOR_REVIEW`. The states below are what App Store Connect holds now, read back
-on 25 November 2026, not the drafts this document was first written against.
+AthenIQ's 1.0.0 and Mintmark's 1.1 have cleared — released with build 3 and on sale
+with build 14 — and Sage's 1.0 has been rejected. The states below are what App Store
+Connect holds now, read back on 8 December 2026, not the drafts this document was first
+written against.
 
 ## At a glance
 
@@ -20,18 +20,19 @@ on 25 November 2026, not the drafts this document was first written against.
 | Bundle id | `us.inotell.sage` | `us.inotel.mintmark` | `institute.atheniq.app` |
 | Version | 1.0 | 1.1 | 1.0.0 |
 | Build | **101** attached (newest valid) | **14** attached, in place of 13 | **3** attached |
-| Version state | `WAITING_FOR_REVIEW` | `READY_FOR_SALE` | `READY_FOR_SALE` |
-| Submission | `WAITING_FOR_REVIEW` · 4 items (version + 3 products) | `d405a608-…` | `1a3f4ae7-4672-4aef-9155-8b6bc525620f` · submitted 24 Nov, 07:55 UTC |
-| Store state | 1.0 never approved — withdrawn 18 Nov, resubmitted | **live** at 1.1, build 14 (1.0 shipped build 8) | **approved** — released 1.0.0, build 3 |
-| What is left | Apple's review, nothing on our side | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
+| Version state | `REJECTED` | `READY_FOR_SALE` | `READY_FOR_SALE` |
+| Submission | `UNRESOLVED_ISSUES` · 4 items (version `REJECTED`, 3 products `READY_FOR_REVIEW`) | `d405a608-…` | `1a3f4ae7-4672-4aef-9155-8b6bc525620f` · submitted 24 Nov, 07:55 UTC |
+| Store state | 1.0 never approved — withdrawn 18 Nov, resubmitted, rejected 8 Dec | **live** at 1.1, build 14 (1.0 shipped build 8) | **approved** — released 1.0.0, build 3 |
+| What is left | the review message's reason, then resolve the rejected item and resubmit | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
 | Runner | `.github/workflows/asc-iap.yml` | console / API by hand | `.github/workflows/ios-submission.yml` |
 
 Two facts decide most of the work:
 
-- **Sage** passed a full submission gate before: it sat in `WAITING_FOR_REVIEW` with
-  an expired build, was withdrawn on 18 Nov, had build 101 attached, and is queued
-  again. Everything account-level (privacy published, age rating, pricing, products)
-  is known-good; only the build changed.
+- **Sage's 1.0 was reviewed and rejected** on 8 Dec, leaving the submission
+  `UNRESOLVED_ISSUES`. Everything account-level is still known-good — the three session
+  products read `READY_TO_SUBMIT` and the version still carries build 101 — so a
+  resubmission needs the reason from the review message, then the rejected item
+  resolved before the draft goes back to Apple.
 - **AthenIQ went to review once, was rejected, and was resubmitted — the resubmission
   was approved** (1.0.0, build 3, `READY_FOR_SALE`). The rejection left an item in the
   submission marked `REJECTED`, and the resubmission is what resolved it.
@@ -47,9 +48,9 @@ Two facts decide most of the work:
 | App Store Connect app | `6829329963` |
 | Bundle id | `us.inotell.sage` |
 | Version / build | 1.0 / **101**, the newest valid build, attached |
-| Submission | `WAITING_FOR_REVIEW`, 4 items |
+| Submission | `UNRESOLVED_ISSUES`, 4 items — the version `REJECTED`, the three products `READY_FOR_REVIEW` |
 | Items | version 1.0 + `session.trial` + `session.standard` + `session.intensive` |
-| Version state | `WAITING_FOR_REVIEW` — the 18 Nov withdrawal is behind it |
+| Version state | `REJECTED` on 8 Dec with build 101 still attached — the 18 Nov withdrawal is behind it |
 | Release type | after approval (automatic) |
 
 <!-- store-state:begin — generated from store.json; edit that file, then run the store-state script with --write -->
@@ -58,7 +59,7 @@ Two facts decide most of the work:
 | App | `SAGE` — app id `6829329963`, bundle `us.inotell.sage` |
 | Version | `1.0` |
 | Build | `101` |
-| State | `WAITING_FOR_REVIEW` |
+| State | `REJECTED` |
 | Released | not recorded |
 <!-- store-state:end -->
 
@@ -122,20 +123,36 @@ Ten states per slot, committed, uploaded by hand: `deploy/ios/store-phone`
 all four iPad orientations, so the iPad set is required, not optional
 (`docs/app-store-art.md`).
 
-### To submit — done
+### Reviewed — rejected
 
-Already submitted. The status run on 24 Nov (45351814854) reads
-`app version · 1.0 IOS · WAITING_FOR_REVIEW · build 101 (VALID)`, its submission
-`WAITING_FOR_REVIEW` with four `READY_FOR_REVIEW` items, and
-`release check · ok — the attached build is the newest valid one`.
+The 24 Nov status run (45351814854) had it `WAITING_FOR_REVIEW` with four
+`READY_FOR_REVIEW` items, and the store-state read of 7 Dec 20:07 UTC still agreed. By
+8 Dec 04:01 UTC Apple held `REJECTED`: the status run of 8 Dec (47983462475) reads
+`app version · 1.0 IOS · REJECTED · build 101 (VALID)` and `submission · IOS ·
+UNRESOLVED_ISSUES`, with the version the only rejected item. The three session products
+read `READY_TO_SUBMIT` and are not what was rejected.
+
+What the rejection says is not readable from here. The Resolution Center thread is not
+in the public App Store Connect API, so the reason has to come from the review message —
+the email, or the version's App Review → Messages in App Store Connect. Take the
+guideline numbers and the exact complaint down before changing anything, fix what it
+names, and attach a new build if the app itself changed (a new build can only be
+attached to a version that is not in review, so that path starts with `-f
+withdraw=true`).
+
+The submission is reused, not replaced. A rejected item stays `REJECTED` and pins the
+version: Apple then refuses it in any other submission (`Item is already present in
+another reviewSubmission`) and refuses the old one too. `PATCH
+/v1/reviewSubmissionItems/{id}` with `{"resolved": true}` is the API form of the web
+UI's Resolve, and `scripts/asc-iap.mjs` now issues it before it places the version or
+submits the draft, so publishing works again after a rejection:
 
 ```
 gh workflow run asc-iap.yml -f publish=true
 ```
 
-That is still the command, and it only matters after a withdrawal (`-f withdraw=true`),
-which is how a different build gets in. A refusal there means the draft lost an item,
-not that the build is wrong — read the count line first.
+Nothing is in review now, so no withdrawal is needed. A refusal there means the draft
+lost an item, not that the build is wrong — read the count line first.
 
 ---
 
