@@ -1818,9 +1818,9 @@ async function withdrawReview(app) {
 async function dropProductItems(submissionId, versionId) {
   const items = await call('GET', `/v1/reviewSubmissions/${submissionId}/items?include=appStoreVersion&limit=50`).catch(() => null);
   for (const row of items?.data || []) {
-    const held =
-      row.relationships?.appStoreVersion?.data?.id ||
-      (items?.included || []).find((x) => x.type === 'appStoreVersions')?.id;
+    // Only the item's own relationship says what it holds: falling back to the first
+    // appStoreVersion in `included` would match every row and skip the whole submission.
+    const held = row.relationships?.appStoreVersion?.data?.id;
     if (held === versionId) continue;
     try {
       await call('DELETE', `/v1/reviewSubmissionItems/${row.id}`);
