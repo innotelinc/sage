@@ -58,8 +58,8 @@ Two facts decide most of the work:
 | --- | --- |
 | App | `SAGE` — app id `6829329963`, bundle `us.inotell.sage` |
 | Version | `1.0` |
-| Build | `101` |
-| State | `REJECTED` |
+| Build | `107` |
+| State | `WAITING_FOR_REVIEW` |
 | Released | not recorded |
 <!-- store-state:end -->
 
