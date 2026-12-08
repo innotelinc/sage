@@ -211,7 +211,8 @@ purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
   by withdrawing, placing and submitting again.
 - The build needs no change for this: `PURCHASES_ENABLED = false` already hides the
   purchase panel, and `Settings → Session` already reads *Sessions are included in this
-  build: there is nothing to buy*. That sentence is right for 1.0 and changes in 1.1.
+  build: there is nothing to buy, no receipt to keep and no key to paste. Sage connects to
+  its gateway for you.* That paragraph is right for 1.0 and changes in 1.1.
 
 **Submitted on 8 Dec.** Build 107 went up from run 47985575231 (`marketing_version: 1.0`),
 was attached by run 47986965887, and run 47987975717 submitted the version alone: the
@@ -230,20 +231,35 @@ reply in App Review → Messages with the text below — the thread has no API.
 Messages; there is no API for this thread):
 
 ```text
-Thank you — 1.0 no longer offers In-App Purchases. The three session products have been
-removed from this submission and will ship with a later version, so there is no purchase
-to locate in this build and no purchase flow to test.
+Thank you — 1.0 offers no In-App Purchases. The three session products were withdrawn
+with the earlier submission and will ship with a later version, so there is no purchase
+screen to locate in this build and no purchase flow to test.
 
-Sage 1.0 is free: access is included, and there is no subscription, no in-app purchase,
-and no account or login. Settings → Session says exactly that in one line.
+Sage 1.0 is free: no subscription, no in-app purchase, and no account or login. The one
+place the app speaks to it is Settings → Session, which reads, verbatim:
+
+    Sessions are included in this build: there is nothing to buy, no receipt to keep and
+    no key to paste. Sage connects to its gateway for you.
+
+Settings is the gear (⚙) at the bottom of the navigation rail. On an iPad in landscape
+the rail is already open; in portrait, or on iPhone, tap the ☰ button at the top left to
+open it first. There is no "Buy" button anywhere in this build — the purchase section is
+hidden, not disabled.
 
 The earlier build could not show the products for two reasons, both on our side: the Paid
-Apps Agreement is not yet available to sign on this account (we have opened a support
-request with Agreements, Tax, and Banking), and the app hides its purchase panel while
-that is true. Rather than ask you to review a purchase that cannot complete, we have
-submitted the free version and will bring the paid sessions in 1.1 once the agreement is
-in effect.
+Apps Agreement is not offered to sign on this account, and the app hides its purchase
+panel while that is true. We are taking the agreement up with Agreements, Tax, and
+Banking and will bring paid sessions in 1.1 once it is in effect. Rather than ask you to
+review a purchase that cannot complete, this submission is the free version.
 ```
+
+Checked against build 107 itself (commit `ce5c3fa`), not from memory: `public/index.html`
+carries the Session paragraph word for word, `#storeBlock` is `hidden` in the markup and
+stays hidden because `purchasesOff()` returns early, `#btnSetupBuy` is hidden for the same
+reason, `#btnSettings` is the last button in `.sidebar-foot`, and `.menu-btn` (☰) only
+appears below 900px — so the steps above match both iPad orientations. The account page
+is not in the bundle at all (the TestFlight job deletes it), which is what makes "no
+account or login" literal.
 
 **For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
 `PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
