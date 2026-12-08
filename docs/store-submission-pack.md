@@ -138,11 +138,57 @@ a **fresh version**, submit it, and watch it reach `WAITING_FOR_REVIEW` **before
 1.1 app version is submitted alongside them — `-f iap_status=true` prints
 `version <state>` for each product, which is the read that catches this. If a product
 still shows `DEVELOPER_REJECTED` or `REJECTED` at that point, the version has to be
-re-created on the product's page in App Store Connect, not re-added to a submission.
+created fresh with the request below, not re-added to a submission.
 
-What the withdrawal did **not** cost: prices ($3.00 / $9.00 / $19.99), localizations,
-availability (175 territories) and review screenshots live on the product, and the 8 Dec
-read still showed them intact. Only the review versions have to be made again.
+**What the withdrawal did not take with it.** Read back on 8 Dec (run 48015061771, whose
+status line now prints product id, localizations, version image and the product-level
+screenshot for each product):
+
+- **Price and availability** are untouched: `$3.00`, `$9.00`, `$19.99` on the `USA` base
+  territory, on sale in 175 territories.
+- **Localizations** do not live on the product — they live on the version — and the
+  withdrawn version still returns one each: `en-US` with the right display name (`Sage
+  Trial Session`, `Sage Standard Session`, `Sage Intensive Session`). The descriptions
+  read 26, 35 and 35 characters. Standard's and intensive's match the length of their
+  `PLANS` text (35 each); the trial's is 26 against the 45 of *A five-minute trial
+  session, once per person.* — so that stored description is **not** what the script
+  would send today, and it has to be read before 1.1 trusts it.
+- **The review image** is not on the version at all (`version image NONE`), because
+  `ensureScreenshot()` uploads through the deprecated product-level path. There it
+  survives: 456,779 bytes, checksum `1b882d9c…`, with an `imageAsset`, on all three. So
+  the picture exists but 1.1 must attach it to the new version
+  (`POST /v2/inAppPurchaseImages` with a `version` relationship). Apple describes
+  create-version as capturing "its current localized metadata and review images", which
+  is a claim to check on the new draft, not a fact to rely on.
+
+#### The exact command that gives a product a fresh version
+
+`POST /v1/inAppPurchaseVersions`, one call per product, with that product's own id from
+the status readout:
+
+```http
+POST https://api.appstoreconnect.apple.com/v1/inAppPurchaseVersions
+Authorization: Bearer <the ASC JWT the workflow already makes>
+Content-Type: application/json
+
+{"data":{"type":"inAppPurchaseVersions","relationships":{"inAppPurchase":{"data":{"type":"inAppPurchases","id":"6829890967"}}}}}
+```
+
+| Product | id for the body |
+| --- | --- |
+| `us.inotell.sage.session.trial` | `6829890967` |
+| `us.inotell.sage.session.standard` | `6829890956` |
+| `us.inotell.sage.session.intensive` | `6829891546` |
+
+The answer carries the new version's `id` and `state: PREPARE_FOR_SUBMISSION`; every later
+step — localization, image, submission — references that new id, not the product.
+`scripts/asc-iap.mjs` already issues this exact request inside `ensureVersion()`, but only
+when a product has **no** version: with a withdrawn newest version it returns that id
+instead, so `-f submit=true` on its own will not mint one. There is no workflow input that
+runs just this call, which is why the request is written out here; confirm the result with
+`gh workflow run asc-iap.yml -f iap_status=true` and look for `PREPARE_FOR_SUBMISSION`.
+These three calls have **not** been sent — creating drafts ahead of 1.1 is 1.1's first
+step, not part of the free 1.0.
 
 ### Screenshots
 
@@ -303,8 +349,9 @@ account or login" literal.
 
 **For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
 `PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
-Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → give each product a fresh IAP version and get it to
-`WAITING_FOR_REVIEW` (all three read `DEVELOPER_REJECTED`; see "The versions are spent")
+Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → create a fresh version per product with the request in "The versions are spent",
+re-attach its localization and review image, and get it to `WAITING_FOR_REVIEW` (all
+three read `DEVELOPER_REJECTED`)
 → build 1.1, attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
 work before that reply is sent: the reviewer will try it.
 
