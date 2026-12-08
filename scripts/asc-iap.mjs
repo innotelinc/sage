@@ -372,10 +372,11 @@ async function reportProductStatus(app, iap) {
     const productShot = await optional(`/v2/inAppPurchases/${found.id}/appStoreReviewScreenshot`).catch(() => null);
     const locList = locs?.data || [];
     const shot = images?.data?.[0];
+    const shotAttrs = productShot?.data?.attributes || null;
     const copy =
-      `copy · ${locList.length ? locList.map((item) => `${item.attributes?.locale || '?'} "${item.attributes?.name || ''}"`).join(', ') : 'NONE'}` +
-      ` · version image ${shot ? `${shot.attributes?.fileName || 'file'}${shot.attributes?.uploaded ? '' : ' (not uploaded)'}` : 'NONE'}` +
-      ` · product screenshot ${productShot?.data ? productShot.data.attributes?.fileName || 'present' : 'NONE'}`;
+      `copy · ${locList.length ? locList.map((item) => `${item.attributes?.locale || '?'} "${item.attributes?.name || ''}" desc ${String(item.attributes?.description || '').length} chars`).join(', ') : 'NONE'}` +
+      ` · version image ${shot ? `${shot.attributes?.fileName || 'file'} uploaded=${Boolean(shot.attributes?.uploaded)}` : 'NONE'}` +
+      ` · product screenshot ${shotAttrs ? JSON.stringify(shotAttrs).slice(0, 160) : 'NONE'}`;
     const availability = await optional(`/v2/inAppPurchases/${found.id}/inAppPurchaseAvailability`).catch(() => null);
     const territories = availability?.data?.relationships?.availableTerritories?.data?.length;
     const newTerritories = availability?.data?.attributes?.availableInNewTerritories;
