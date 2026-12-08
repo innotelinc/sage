@@ -426,7 +426,7 @@ async function reportProductStatus(app, iap) {
       copy,
     });
     console.log(
-      `  ${plan.productId.padEnd(38)} ${String(found.attributes?.state || 'unknown')} · version ${latest} · ` +
+      `  ${plan.productId.padEnd(38)} ${String(found.attributes?.state || 'unknown')} · version ${latest} · id ${found.id} · ` +
         (availability?.data
           ? `on sale in ${priceRows ?? territories ?? 'an unknown number of'} territories${newTerritories ? ', new ones included' : ''}`
           : 'NOT ON SALE in any territory') +
