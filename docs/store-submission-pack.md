@@ -23,7 +23,7 @@ read back on 8 December 2026, not the drafts this document was first written aga
 | Version state | `REJECTED` | `READY_FOR_SALE` | `READY_FOR_SALE` |
 | Submission | `UNRESOLVED_ISSUES` · 4 items (version `REJECTED`, 3 products `READY_FOR_REVIEW`) | `d405a608-…` | `1a3f4ae7-4672-4aef-9155-8b6bc525620f` · submitted 24 Nov, 07:55 UTC |
 | Store state | 1.0 never approved — rejected 8 Dec (2.1(b)); resubmitting free, no IAP | **live** at 1.1, build 14 (1.0 shipped build 8) | **approved** — released 1.0.0, build 3 |
-| What is left | free 1.0: a new build, the version-only submission, and the reply to App Review | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
+| What is left | the reply to App Review in Messages — the free 1.0 is submitted | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
 | Runner | `.github/workflows/asc-iap.yml` | console / API by hand | `.github/workflows/ios-submission.yml` |
 
 Two facts decide most of the work:
@@ -212,10 +212,20 @@ purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
   purchase panel, and `Settings → Session` already reads *Sessions are included in this
   build: there is nothing to buy*. That sentence is right for 1.0 and changes in 1.1.
 
-**The order:** send the support request for the missing Paid Apps row → run
-`ios-testflight` with `marketing_version: 1.0` and let it upload the new build →
-`-f attach=true` (resolving the rejected item first, which the script does) → reply in
-App Review → Messages with the text below → `-f free=true -f publish=true`.
+**Submitted on 8 Dec.** Build 107 went up from run 47985575231 (`marketing_version: 1.0`),
+was attached by run 47986965887, and run 47987975717 submitted the version alone: the
+submission is `ebd661c5-3812-4c82-8ea5-562bba5349bb`, one item, and the version reads
+`WAITING_FOR_REVIEW` on build 107. Two things had to happen first, and they are the
+reason the earlier attempts in the log failed rather than a build problem: a rejected
+submission cannot lose an item (`DELETE` answers *Item was already submitted*), and Apple
+will not let the version join a second submission while it sits in that one, so the
+rejected submission was canceled (`-f withdraw=true`, now accepted for
+`UNRESOLVED_ISSUES`), the version was placed alone in the new submission, and that is
+what was submitted with `-f free=true -f publish=true`. The three products were not
+submitted with it.
+
+**Still to do by hand:** send the support request for the missing Paid Apps row, and
+reply in App Review → Messages with the text below — the thread has no API.
 
 **The reply to send with the free 1.0** (App Store Connect → the version → App Review →
 Messages; there is no API for this thread):
