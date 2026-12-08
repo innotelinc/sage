@@ -1840,20 +1840,28 @@ async function publishForReview(app) {
   // A rejected submission is reused, not replaced: Apple pins the version to it and
   // refuses that version in any other submission ("Item is already present in another
   // reviewSubmission"), so a fresh draft is not a way out of a rejection.
-  const open =
-    (drafts || []).find((item) => item.attributes?.state === 'READY_FOR_REVIEW') ||
-    (drafts || []).find((item) => item.attributes?.state === 'UNRESOLVED_ISSUES');
+  // An empty draft outlives a failed attempt and cannot be deleted (DELETE is not an
+  // allowed operation on reviewSubmissions), so picking the first candidate by state
+  // would submit nothing. The submission worth submitting is the one holding items.
+  let open = null;
+  let count = 0;
+  for (const candidate of drafts || []) {
+    const state = candidate.attributes?.state;
+    if (!['READY_FOR_REVIEW', 'UNRESOLVED_ISSUES'].includes(state)) continue;
+    const held = await call('GET', `/v1/reviewSubmissions/${candidate.id}/items?limit=50`).catch(() => null);
+    const heldCount = (held?.data || []).length;
+    console.log(`  publish · submission ${candidate.id} · ${state} · ${heldCount} item(s)`);
+    if (!heldCount) continue;
+    if (!open) {
+      open = candidate;
+      count = heldCount;
+    }
+  }
   if (!open) {
-    console.log('  publish · no draft in READY_FOR_REVIEW and no rejected submission to reuse');
+    console.log('  publish · refused: no submission holds the version');
     return false;
   }
-  const items = await call('GET', `/v1/reviewSubmissions/${open.id}/items?limit=50`).catch(() => null);
-  const count = (items?.data || []).length;
-  console.log(`  publish · draft ${open.id} · ${count} item(s)`);
-  if (!count) {
-    console.log('  publish · refused: a submission with nothing in it');
-    return false;
-  }
+  console.log(`  publish · using ${open.id} · ${count} item(s)`);
   const version = await iosVersion(app);
   console.log(`  publish · version ${version.attributes?.versionString} · ${version.attributes?.appStoreState}`);
   if (FREE_RELEASE) {
