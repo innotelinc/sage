@@ -1781,7 +1781,12 @@ async function ensureListing(app) {
  */
 async function withdrawReview(app) {
   const drafts = await draftsFor(app);
-  const live = (drafts || []).find((item) => ['WAITING_FOR_REVIEW', 'IN_REVIEW'].includes(item.attributes?.state));
+  // UNRESOLVED_ISSUES belongs here for a different reason: a rejected submission cannot
+  // have its items removed (Apple answers "Item was already submitted"), so canceling it
+  // is the only way to get the version back and send a different set of items.
+  const live = (drafts || []).find((item) =>
+    ['WAITING_FOR_REVIEW', 'IN_REVIEW', 'UNRESOLVED_ISSUES'].includes(item.attributes?.state),
+  );
   if (!live) {
     console.log('  withdraw · nothing is in review');
     return false;
