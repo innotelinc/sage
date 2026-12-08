@@ -154,6 +154,74 @@ gh workflow run asc-iap.yml -f publish=true
 Nothing is in review now, so no withdrawal is needed. A refusal there means the draft
 lost an item, not that the build is wrong — read the count line first.
 
+### What App Review said on 8 Dec — Guideline 2.1(b), information needed
+
+```text
+Guideline 2.1(b) - Information Needed
+
+We have started the review of the app, but we are not able to continue because we cannot
+locate the In-App Purchases, such as Sage Standard Session ($9.00 USD), Sage Trial
+Session ($3.00 USD), and Sage Intensive Session ($19.99 USD), within the app at this
+time.
+
+... please reply to this message providing the steps for locating the In-App Purchases
+in the app. ... note that the Account Holder must accept the Paid Apps Agreement in the
+Business section of App Store Connect before paid In-App Purchases will function.
+```
+
+Review environment: iPad Air 11-inch (M3), version 1.0 build 101, review 7 Dec, submission
+`d8ce2362-6972-4245-9aff-741be67063b0`. This is the rejection — not a build fault Apple
+could see, and not the products: they are `READY_TO_SUBMIT`, priced in 175 storefronts
+and were in the submission.
+
+**Why they could not find them.** Two things, in this order:
+
+1. **The Paid Apps Agreement is not active.** Apple's own sentence says so, and it is
+   the first thing to settle: StoreKit answers an empty product list while it is
+   unsigned, so the app has nothing to show or charge no matter where the buttons are.
+   `docs/paid-apps-agreement.md` has the signing order (agreement → tax → banking);
+   `docs/apple-support-paid-apps.md` is the message to send if the Paid Apps row is not
+   on the Business page at all.
+2. **Build 101 predates the store switch but the repository now hides the panel.**
+   `PURCHASES_ENABLED = false` in `public/app.js` (added 2 Dec, with `src/iap.mjs`'s
+   server half) hides the whole `storeBlock`, so `Settings → Session` reads *Sessions are
+   included in this build: there is nothing to buy* and no product is listed anywhere.
+   That is correct while the agreement is unsigned and wrong the moment it is not, and a
+   build carrying it cannot pass 2.1(b) however the reply is worded. `IAP_MINT_URL` also
+   has to be set on the deployed server, or `/api/iap/config` answers `enabled: false`
+   and the app hides the panel even with the switch on.
+
+**The reply to send once the agreement reads Active** (App Store Connect → the version →
+App Review → Messages; there is no API for this thread):
+
+```text
+The three In-App Purchases are in Settings. Open the app, tap the gear at the top right
+to open Settings, and the "Buy a session" section at the top lists them with the App
+Store's own prices: Sage Trial Session (5 minutes), Sage Standard Session (15 minutes)
+and Sage Intensive Session (15 minutes). Choosing one and tapping "Buy with the App
+Store" opens Apple's purchase sheet. Product ids: us.inotell.sage.session.trial,
+us.inotell.sage.session.standard, us.inotell.sage.session.intensive.
+
+They did not appear during your review because the Paid Apps Agreement was not yet in
+effect on our account, so StoreKit returned an empty product list and the app had nothing
+to offer. The agreement is now signed and Active (effective <date>), tax and banking are
+complete, and the products read Ready to Submit and are priced in every storefront.
+Sessions are consumables: no subscription and no auto-renewal. Nothing else in the app
+is gated — identification, notes, quiz, essay and memory work without a purchase, and no
+account or login is needed.
+
+If a product still does not appear, the build is showing Settings → Session with a
+"Selling · blocked" line; the line below it names what StoreKit answered and whether this
+Apple ID may pay, which is the fastest thing to send us if it happens again.
+```
+
+**The order that actually clears this:** sign the agreement (Account Holder, Business →
+Agreements) → confirm `IAP_MINT_URL` on the server → set `PURCHASES_ENABLED = true` in
+both `public/app.js` and `src/iap.mjs` → archive build 105 and let TestFlight upload it →
+`-f attach=true` → reply above → `-f publish=true`. A sandbox purchase must work before
+sending the reply: the reviewer will try it, and a second empty product list is a second
+rejection.
+
 ---
 
 ## 2 · Mintmark — `us.inotel.mintmark` 1.1 (build 13)
