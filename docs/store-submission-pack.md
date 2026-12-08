@@ -204,10 +204,11 @@ purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
 - `reviewNotes()` says the same in sections 1, 3, 4 and 5 — no StoreKit purchase, no
   prices, no sandbox purchase steps. Notes describing a purchase the build does not offer
   are what 2.1(b) was about.
-- `asc-iap.yml -f free=true` is what submits it: `publishForReview` resolves the rejected
-  item, takes every non-version item out of the draft (`DELETE
-  /v1/reviewSubmissionItems/{id}`) and refuses unless exactly the version is left;
-  `placeInSubmission` stops adding products while `FREE_RELEASE` is set.
+- `asc-iap.yml -f free=true` is what submits it: `placeInSubmission` stops adding products
+  while `FREE_RELEASE` is set, and `publishForReview` refuses unless the submission holds
+  the version alone. Nothing deletes an item from a submission Apple has already seen —
+  it answers *Item was already submitted* — so a different set of items can only be had
+  by withdrawing, placing and submitting again.
 - The build needs no change for this: `PURCHASES_ENABLED = false` already hides the
   purchase panel, and `Settings → Session` already reads *Sessions are included in this
   build: there is nothing to buy*. That sentence is right for 1.0 and changes in 1.1.
@@ -215,14 +216,12 @@ purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
 **Submitted on 8 Dec.** Build 107 went up from run 47985575231 (`marketing_version: 1.0`),
 was attached by run 47986965887, and run 47987975717 submitted the version alone: the
 submission is `ebd661c5-3812-4c82-8ea5-562bba5349bb`, one item, and the version reads
-`WAITING_FOR_REVIEW` on build 107. Two things had to happen first, and they are the
-reason the earlier attempts in the log failed rather than a build problem: a rejected
-submission cannot lose an item (`DELETE` answers *Item was already submitted*), and Apple
-will not let the version join a second submission while it sits in that one, so the
-rejected submission was canceled (`-f withdraw=true`, now accepted for
-`UNRESOLVED_ISSUES`), the version was placed alone in the new submission, and that is
-what was submitted with `-f free=true -f publish=true`. The three products were not
-submitted with it.
+`WAITING_FOR_REVIEW` on build 107. The rejected submission could not be edited down to the
+version — it answers *Item was already submitted* to any delete, and refuses to let the
+version join another submission while it holds it — so the route was: cancel it
+(`-f withdraw=true`, which now accepts `UNRESOLVED_ISSUES`), place the version alone
+(`-f free=true`), and submit (`-f free=true -f publish=true`). That is the only route the
+script keeps; the delete path the earlier attempts tried has been removed.
 
 **Still to do by hand:** send the support request for the missing Paid Apps row, and
 reply in App Review → Messages with the text below — the thread has no API.

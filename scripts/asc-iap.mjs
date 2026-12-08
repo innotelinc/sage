@@ -1814,40 +1814,14 @@ async function withdrawReview(app) {
   return true;
 }
 
-/**
- * Take everything that is not the version out of a draft, so a free release submits the
- * version alone. Apple refuses to remove an item once it has been submitted, so a refusal
- * is logged with Apple's own words rather than swallowed: the count that comes back is
- * what the caller checks.
- */
-async function dropProductItems(submissionId, versionId) {
-  const items = await call('GET', `/v1/reviewSubmissions/${submissionId}/items?include=appStoreVersion&limit=50`).catch(() => null);
-  for (const row of items?.data || []) {
-    // Only the item's own relationship says what it holds: falling back to the first
-    // appStoreVersion in `included` would match every row and skip the whole submission.
-    const held = row.relationships?.appStoreVersion?.data?.id;
-    if (held === versionId) continue;
-    try {
-      await call('DELETE', `/v1/reviewSubmissionItems/${row.id}`);
-      console.log(`  free · removed item ${row.id}`);
-    } catch (error) {
-      console.log(`  free · item ${row.id} refused: ${error.message}`);
-      if (error.data) console.log(`  free · it said: ${JSON.stringify(error.data).slice(0, 600)}`);
-    }
-  }
-  const after = await call('GET', `/v1/reviewSubmissions/${submissionId}/items?limit=50`).catch(() => null);
-  return (after?.data || []).length;
-}
-
 async function publishForReview(app) {
   await resolveRejectedItems(app);
   const drafts = await draftsFor(app);
-  // A rejected submission is reused, not replaced: Apple pins the version to it and
-  // refuses that version in any other submission ("Item is already present in another
-  // reviewSubmission"), so a fresh draft is not a way out of a rejection.
-  // An empty draft outlives a failed attempt and cannot be deleted (DELETE is not an
-  // allowed operation on reviewSubmissions), so picking the first candidate by state
-  // would submit nothing. The submission worth submitting is the one holding items.
+  // The submission worth submitting is the one holding items: an empty draft outlives a
+  // failed attempt and cannot be deleted (DELETE is not an allowed operation on
+  // reviewSubmissions), so picking the first candidate by state would submit nothing.
+  // A rejected submission is only ever found here to be refused — see the free branch
+  // below, which sends the caller down the one route Apple accepts.
   let open = null;
   let count = 0;
   for (const candidate of drafts || []) {
@@ -1870,10 +1844,13 @@ async function publishForReview(app) {
   const version = await iosVersion(app);
   console.log(`  publish · version ${version.attributes?.versionString} · ${version.attributes?.appStoreState}`);
   if (FREE_RELEASE) {
-    const left = await dropProductItems(open.id, version.id);
-    console.log(`  publish · free release · ${left} item(s) left in the draft`);
-    if (left !== 1) {
-      console.log('  publish · refused: a free release submits the version alone, and the draft still holds more');
+    // A free release submits the version alone, and that has to be decided before Apple
+    // sees the submission: once it has, an item cannot be deleted ("Item was already
+    // submitted") and the version cannot join another submission, so there is no way to
+    // take the products back out. The route that works is withdraw, place, submit.
+    if (count !== 1) {
+      console.log(`  publish · refused: a free release submits the version alone, and this submission holds ${count} item(s)`);
+      console.log('  publish · fix · -f withdraw=true, then -f free=true to place the version alone, then publish');
       return false;
     }
   } else {
