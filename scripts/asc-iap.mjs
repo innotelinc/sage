@@ -1837,9 +1837,14 @@ async function dropProductItems(submissionId, versionId) {
 async function publishForReview(app) {
   await resolveRejectedItems(app);
   const drafts = await draftsFor(app);
-  const open = (drafts || []).find((item) => item.attributes?.state === 'READY_FOR_REVIEW');
+  // A rejected submission is reused, not replaced: Apple pins the version to it and
+  // refuses that version in any other submission ("Item is already present in another
+  // reviewSubmission"), so a fresh draft is not a way out of a rejection.
+  const open =
+    (drafts || []).find((item) => item.attributes?.state === 'READY_FOR_REVIEW') ||
+    (drafts || []).find((item) => item.attributes?.state === 'UNRESOLVED_ISSUES');
   if (!open) {
-    console.log('  publish · no draft in READY_FOR_REVIEW — nothing was submitted');
+    console.log('  publish · no draft in READY_FOR_REVIEW and no rejected submission to reuse');
     return false;
   }
   const items = await call('GET', `/v1/reviewSubmissions/${open.id}/items?limit=50`).catch(() => null);
