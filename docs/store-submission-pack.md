@@ -155,9 +155,11 @@ screenshot for each product):
   - standard: *A 15-minute session, more messages.* — matches `PLANS`.
   - intensive: *A 15-minute session, most messages.* — matches `PLANS`.
 
-  So the trial's stored copy has to be corrected on the new version. `ensureLocalization()`
-  will not do it: it only asks whether an `en-US` row exists, so it skips a version whose
-  text is wrong.
+  The trial's stored copy is corrected. `ensureLocalization()` used to return as soon as an
+  `en-US` row existed; it now compares the stored name and description against `PLANS` and
+  PATCHes the row when either differs. Run 48126910565 changed the trial's description from
+  *A 15-minute study session.* to *A five-minute trial session, once per person.* and left
+  standard and intensive alone as matching, so the product now holds the intended text.
 - **The review image** is not on the version at all (`version image NONE`), because
   `ensureScreenshot()` uploads through the deprecated product-level path. There it
   survives: 456,779 bytes, checksum `1b882d9c…`, with an `imageAsset`, on all three. So
@@ -363,8 +365,8 @@ account or login" literal.
 **For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
 `PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
 Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → `gh workflow run asc-iap.yml -f fresh_version=true` (all three versions read
-`DEVELOPER_REJECTED`), fix the trial's stored *A 15-minute study session.*, attach each
-localization and review image to the new version id, and get it to
+`DEVELOPER_REJECTED`), re-attach each localization and review image to the new version id
+(the text is now correct, but a new version starts with no rows at all), and get it to
 `WAITING_FOR_REVIEW`
 → build 1.1, attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
 work before that reply is sent: the reviewer will try it.
