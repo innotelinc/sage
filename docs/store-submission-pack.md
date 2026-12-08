@@ -8,9 +8,9 @@ Nothing here submits anything. The last line of each section is the one command 
 does, and it is deliberately the only place `publish` / `submit` appears.
 
 AthenIQ's 1.0.0 and Mintmark's 1.1 have cleared — released with build 3 and on sale
-with build 14 — and Sage's 1.0 has been rejected. The states below are what App Store
-Connect holds now, read back on 8 December 2026, not the drafts this document was first
-written against.
+with build 14 — and Sage's 1.0 has been rejected and now goes back as a free release, with
+its three products held for 1.1. The states below are what App Store Connect holds now,
+read back on 8 December 2026, not the drafts this document was first written against.
 
 ## At a glance
 
@@ -22,17 +22,17 @@ written against.
 | Build | **101** attached (newest valid) | **14** attached, in place of 13 | **3** attached |
 | Version state | `REJECTED` | `READY_FOR_SALE` | `READY_FOR_SALE` |
 | Submission | `UNRESOLVED_ISSUES` · 4 items (version `REJECTED`, 3 products `READY_FOR_REVIEW`) | `d405a608-…` | `1a3f4ae7-4672-4aef-9155-8b6bc525620f` · submitted 24 Nov, 07:55 UTC |
-| Store state | 1.0 never approved — withdrawn 18 Nov, resubmitted, rejected 8 Dec | **live** at 1.1, build 14 (1.0 shipped build 8) | **approved** — released 1.0.0, build 3 |
-| What is left | the review message's reason, then resolve the rejected item and resubmit | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
+| Store state | 1.0 never approved — rejected 8 Dec (2.1(b)); resubmitting free, no IAP | **live** at 1.1, build 14 (1.0 shipped build 8) | **approved** — released 1.0.0, build 3 |
+| What is left | free 1.0: a new build, the version-only submission, and the reply to App Review | nothing — 1.1 is on sale | nothing on our side; Apple publishes the storefront page |
 | Runner | `.github/workflows/asc-iap.yml` | console / API by hand | `.github/workflows/ios-submission.yml` |
 
 Two facts decide most of the work:
 
-- **Sage's 1.0 was reviewed and rejected** on 8 Dec, leaving the submission
-  `UNRESOLVED_ISSUES`. Everything account-level is still known-good — the three session
-  products read `READY_TO_SUBMIT` and the version still carries build 101 — so a
-  resubmission needs the reason from the review message, then the rejected item
-  resolved before the draft goes back to Apple.
+- **Sage's 1.0 was rejected on 8 Dec under 2.1(b)**: the reviewer could not find the
+  session products, and the Paid Apps Agreement is not offered on the account at all. It
+  goes back as a free app with no in-app purchase; the three products stay
+  `READY_TO_SUBMIT` for 1.1. The plan, the reply and the switch 1.1 has to move are in
+  section 1.
 - **AthenIQ went to review once, was rejected, and was resubmitted — the resubmission
   was approved** (1.0.0, build 3, `READY_FOR_SALE`). The rejection left an item in the
   submission marked `REJECTED`, and the resubmission is what resolved it.
@@ -49,7 +49,7 @@ Two facts decide most of the work:
 | Bundle id | `us.inotell.sage` |
 | Version / build | 1.0 / **101**, the newest valid build, attached |
 | Submission | `UNRESOLVED_ISSUES`, 4 items — the version `REJECTED`, the three products `READY_FOR_REVIEW` |
-| Items | version 1.0 + `session.trial` + `session.standard` + `session.intensive` |
+| Items | the version alone — the three products are held back for 1.1 |
 | Version state | `REJECTED` on 8 Dec with build 101 still attached — the 18 Nov withdrawal is behind it |
 | Release type | after approval (automatic) |
 
@@ -103,7 +103,7 @@ The notes were accepted last time round, so re-run rather than rewrite. If the b
 changes a flow, edit the script, not the record: the next run would overwrite a
 hand-edited field.
 
-### In-app purchases (all three already in the draft)
+### In-app purchases (held for 1.1, not in this submission)
 
 | Product | Price (US) | Session |
 | --- | --- | --- |
@@ -191,39 +191,56 @@ and were in the submission.
    has to be set on the deployed server, or `/api/iap/config` answers `enabled: false`
    and the app hides the panel even with the switch on.
 
-**The reply to send once the agreement reads Active** (App Store Connect → the version →
-App Review → Messages; there is no API for this thread):
+**1.0 ships free (decided 8 Dec).** The Paid Apps row is not on the account at all — there
+is nothing for the Account Holder to sign — so sessions cannot be sold and App Review
+cannot be shown a purchase StoreKit will not answer. The support request in
+`docs/apple-support-paid-apps.md` goes out, and 1.0 goes back as a free app with the
+purchase removed; the three products stay `READY_TO_SUBMIT`, untouched, for 1.1.
+
+**What that changes in the repository**
+
+- `COPY.description` no longer offers a session for sale: the SESSIONS paragraph says
+  access is included and nothing in this version is sold.
+- `reviewNotes()` says the same in sections 1, 3, 4 and 5 — no StoreKit purchase, no
+  prices, no sandbox purchase steps. Notes describing a purchase the build does not offer
+  are what 2.1(b) was about.
+- `asc-iap.yml -f free=true` is what submits it: `publishForReview` resolves the rejected
+  item, takes every non-version item out of the draft (`DELETE
+  /v1/reviewSubmissionItems/{id}`) and refuses unless exactly the version is left;
+  `placeInSubmission` stops adding products while `FREE_RELEASE` is set.
+- The build needs no change for this: `PURCHASES_ENABLED = false` already hides the
+  purchase panel, and `Settings → Session` already reads *Sessions are included in this
+  build: there is nothing to buy*. That sentence is right for 1.0 and changes in 1.1.
+
+**The order:** send the support request for the missing Paid Apps row → run
+`ios-testflight` with `marketing_version: 1.0` and let it upload the new build →
+`-f attach=true` (resolving the rejected item first, which the script does) → reply in
+App Review → Messages with the text below → `-f free=true -f publish=true`.
+
+**The reply to send with the free 1.0** (App Store Connect → the version → App Review →
+Messages; there is no API for this thread):
 
 ```text
-The three In-App Purchases are in Settings. Open the app, tap the gear at the top right
-to open Settings, and the "Buy a session" section at the top lists them with the App
-Store's own prices: Sage Trial Session (5 minutes), Sage Standard Session (15 minutes)
-and Sage Intensive Session (15 minutes). Choosing one and tapping "Buy with the App
-Store" opens Apple's purchase sheet. Product ids: us.inotell.sage.session.trial,
-us.inotell.sage.session.standard, us.inotell.sage.session.intensive.
+Thank you — 1.0 no longer offers In-App Purchases. The three session products have been
+removed from this submission and will ship with a later version, so there is no purchase
+to locate in this build and no purchase flow to test.
 
-They did not appear during your review because the Paid Apps Agreement was not yet in
-effect on our account, so StoreKit returned an empty product list and the app had nothing
-to offer. The agreement is now signed and Active (effective <date>), tax and banking are
-complete, and the products read Ready to Submit and are priced in every storefront.
-Sessions are consumables: no subscription and no auto-renewal. Nothing else in the app
-is gated — identification, notes, quiz, essay and memory work without a purchase, and no
-account or login is needed.
+Sage 1.0 is free: access is included, and there is no subscription, no in-app purchase,
+and no account or login. Settings → Session says exactly that in one line.
 
-If a product still does not appear, the build is showing Settings → Session with a
-"Selling · blocked" line; the line below it names what StoreKit answered and whether this
-Apple ID may pay, which is the fastest thing to send us if it happens again.
+The earlier build could not show the products for two reasons, both on our side: the Paid
+Apps Agreement is not yet available to sign on this account (we have opened a support
+request with Agreements, Tax, and Banking), and the app hides its purchase panel while
+that is true. Rather than ask you to review a purchase that cannot complete, we have
+submitted the free version and will bring the paid sessions in 1.1 once the agreement is
+in effect.
 ```
 
-**The order that actually clears this:** sign the agreement (Account Holder, Business →
-Agreements) → confirm `IAP_MINT_URL` on the server → set `PURCHASES_ENABLED = true` in
-both `public/app.js` and `src/iap.mjs`, and reword the Settings → Session line that still
-reads *Sessions are included in this build: there is nothing to buy* — that fieldset is
-not behind the switch, so leaving it would contradict the panel the reviewer is being
-sent to → archive build 105 and let TestFlight upload it →
-`-f attach=true` → reply above → `-f publish=true`. A sandbox purchase must work before
-sending the reply: the reviewer will try it, and a second empty product list is a second
-rejection.
+**For 1.1, not now:** sign the agreement → confirm `IAP_MINT_URL` on the server → set
+`PURCHASES_ENABLED = true` in both `public/app.js` and `src/iap.mjs`, reword the Settings →
+Session line, restore the purchase paragraphs in `COPY` and `reviewNotes()` → build 1.1,
+attach all three products, then `-f publish=true` without `free`. A sandbox purchase must
+work before that reply is sent: the reviewer will try it.
 
 ---
 

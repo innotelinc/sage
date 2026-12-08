@@ -30,6 +30,12 @@ const ATTACH = /^(1|true|yes)$/i.test(String(process.env.ATTACH || ''));
 const LISTING = /^(1|true|yes)$/i.test(String(process.env.LISTING || ''));
 /** The last step, and the only one that puts the app in front of App Review. */
 const PUBLISH = /^(1|true|yes)$/i.test(String(process.env.PUBLISH || ''));
+/**
+ * A free release carries no in-app purchase: the version goes to App Review alone, the
+ * three products stay READY_TO_SUBMIT for the version that sells them, and the listing
+ * copy and the review notes stop describing a purchase the build does not offer.
+ */
+const FREE_RELEASE = /^(1|true|yes)$/i.test(String(process.env.FREE_RELEASE || ''));
 const WITHDRAW = /^(1|true|yes)$/i.test(String(process.env.WITHDRAW || ''));
 const SITE = (process.env.SAGE_SITE || 'https://sage.innotel.tech').replace(/\/+$/, '');
 const SHOT_DIR = (process.env.APP_STORE_SHOTS || '').trim();
@@ -119,7 +125,7 @@ const COPY = {
     'QUIZ — photograph a question and get the answer with why each of the other options was ruled out.',
     'ESSAY — a brief comes back as an argument, in the voice you set, with a note on how to defend it in your own words.',
     'MEMORY — Sage keeps a record per course: the corrections you gave it, the sources it used, what you have already covered. A study pack exports the lot so another device picks up where you left off.',
-    'SESSIONS — access is sold in timed sessions: fifteen minutes for standard and intensive, five for the trial, which is offered once per person and once per connection. One price, no subscription, no auto-renewal. Buy in the app and the clock stops capture for you when the window closes.',
+    'SESSIONS — access is included. A timed session covers the gateway, and nothing in this version is sold: no subscription, no in-app purchase and no account.',
     'Sage does not replace your reading or your judgement. It is a study aid: check what it tells you.',
   ].join('\n\n'),
   // The subtitle is what a search result shows under the name; the promotional text
@@ -144,10 +150,10 @@ const COPY = {
 function reviewNotes() {
   const access = HAS_DEMO
     ? [
-        'No account is needed to open the app. If you would rather not buy a session, use the review account below — it already holds an active session, so the model is reachable without a purchase:',
+        'No account is needed to open the app, and no session has to be bought: access is included in this build. The review account below opens a workspace with a course already in it:',
         `${DEMO.email}  /  ${DEMO.password}`,
       ].join('\n')
-    : 'The build requires no account, login, password or access code. It opens straight into the workspace; courses, saved notes and settings live on the device. A session is the only thing behind the model, and it is bought inside the app.';
+    : 'The build requires no account, login, password or access code. It opens straight into the workspace; courses, saved notes and settings live on the device. Access is included in this version, and nothing in the app is sold.';
 
   const recording = RECORDING_URL
     ? `Recorded on a physical iPhone running the current iOS, starting with the app launching from the Home Screen: ${RECORDING_URL}`
@@ -156,7 +162,7 @@ function reviewNotes() {
   return [
     '1 · SCREEN RECORDING (physical device, current iOS)',
     recording,
-    'Flow shown end to end: launching from the Home Screen; naming a course on first run (＋ adds one, ✕ removes it); Listen; Watch over the system broadcast, so notes keep arriving while another app is in front; Aim at a handout; Answer; Quiz; Essay; Memory; Settings → Session, where all three sessions load at App Store prices and a sandbox purchase completes through StoreKit.',
+    'Flow shown end to end: launching from the Home Screen; naming a course on first run (＋ adds one, ✕ removes it); Listen; Watch over the system broadcast, so notes keep arriving while another app is in front; Aim at a handout; Answer; Quiz; Essay; Memory; Settings → Session, which shows the session this build includes and says in one line that nothing is sold.',
 
     '2 · PURPOSE AND TARGET AUDIENCE',
     'Sage is a study aid for students in higher education aged 17 and over. A lecture moves faster than anyone can write, so notes are missed and revision starts from nothing. Sage follows the lecture as it happens — transcript, slides, board or camera — keeps the notes per course, and answers questions about that material with the reasoning shown, so the student can check the answer and explain it. It does not replace the reading, and it does not sit an assessment for anyone.',
@@ -164,19 +170,19 @@ function reviewNotes() {
     '3 · SETUP AND ACCESS',
     access,
     'Nothing is captured until a source is started, and each source asks once: Listen (microphone), Watch (screen broadcast), Aim (camera). Answer, Quiz and Essay need no capture — type a question, or pick a photo of a slide or handout.',
-    'A session is bought in Settings (gear, top right) → Session → Buy with the App Store, with a sandbox Apple Account, so no card is charged. The consumable is USD 3.00 / 9.00 / 19.00 on the US storefront — five minutes for the trial, fifteen for the others — priced in Apple\u2019s local tiers elsewhere; no subscription, no auto-renewal. StoreKit returns a signed transaction, our server verifies it against Apple\u2019s root certificate, and the session installs the moment Apple confirms. There is no Stripe or external checkout in the iOS build.',
-    'Until a session is bought the app still opens and keeps its courses, notes and settings on the device; the Live tab shows a card that points to Settings instead of starting a capture it could not answer.',
+    'Nothing in this version is sold. There is no in-app purchase, no subscription and no external checkout: the three session products are not offered in this build, and Settings → Session says so in one line.',
+    'Access is included, so the whole flow can be exercised from first launch with no purchase, no account and no code.',
 
     '4 · EXTERNAL SERVICES',
     '· Innotel OmniRoute gateway (gateway.innotel.us) — the language and vision models that write notes and answers. Reached from our server, so no provider key is ever in the app.',
     '· Self-hosted Whisper (faster-whisper) transcription, with Apple\u2019s on-device speech recognition as the fallback.',
-    '· Apple StoreKit 2 — the in-app purchase of sessions, with the signed transaction verified server-side against Apple\u2019s root certificate.',
+    '· No in-app purchase in this version: StoreKit 2 is linked but offers nothing, and no transaction is made.',
     '· Self-hosted Kokoro text-to-speech, with Apple\u2019s built-in synthesis as the fallback, for read-aloud.',
     '· Stripe and the Magnate storefront — the web build only; iOS sells exclusively through StoreKit.',
     'No advertising, analytics or attribution SDK is included, and no data is sold or shared with a broker.',
 
     '5 · REGIONAL DIFFERENCES',
-    'None. The same features and behaviour in every storefront. The only difference is price, which follows Apple\u2019s per-storefront tiers. The interface is English; answers follow the language of the material supplied.',
+    'None. The same features and behaviour in every storefront, and nothing is priced because nothing is sold. The interface is English; answers follow the language of the material supplied.',
 
     '6 · REGULATED INDUSTRY AND THIRD-PARTY MATERIAL',
     'Sage is not in a regulated industry: it is a study aid, not a school or an accredited institution, and it gives no medical, legal or financial advice. No third-party protected material is bundled — the artwork, copy and code are ours, and the code is MIT licensed — and output is generated per request from material the student supplies.',
@@ -1403,12 +1409,15 @@ async function placeInSubmission(app, version) {
     // per product, so there is nothing to do once that count is reached.
     const before = await call('GET', `/v1/reviewSubmissions/${draft.id}/items?limit=50`).catch(() => null);
     const products = await call('GET', `/v1/apps/${app}/inAppPurchasesV2?limit=200`).catch(() => null);
-    const expected = 1 + (products?.data || []).length;
+    // A free release ships the version alone: the products stay READY_TO_SUBMIT for the
+    // version that sells them, and a product App Review is asked to review has to be
+    // findable in the app it ships with.
+    const expected = FREE_RELEASE ? 1 : 1 + (products?.data || []).length;
     if ((before?.data || []).length >= expected) {
       console.log(`  submission · draft ${draft.id} already holds ${(before?.data || []).length} items`);
       return;
     }
-    await addProducts(app, draft.id);
+    if (!FREE_RELEASE) await addProducts(app, draft.id);
     const items = await call('GET', `/v1/reviewSubmissions/${draft.id}/items?limit=50`);
     console.log(`  submission · draft ${draft.id} holds ${(items?.data || []).length} items`);
     return;
@@ -1800,6 +1809,31 @@ async function withdrawReview(app) {
   return true;
 }
 
+/**
+ * Take everything that is not the version out of a draft, so a free release submits the
+ * version alone. Apple refuses to remove an item once it has been submitted, so a refusal
+ * is logged with Apple's own words rather than swallowed: the count that comes back is
+ * what the caller checks.
+ */
+async function dropProductItems(submissionId, versionId) {
+  const items = await call('GET', `/v1/reviewSubmissions/${submissionId}/items?include=appStoreVersion&limit=50`).catch(() => null);
+  for (const row of items?.data || []) {
+    const held =
+      row.relationships?.appStoreVersion?.data?.id ||
+      (items?.included || []).find((x) => x.type === 'appStoreVersions')?.id;
+    if (held === versionId) continue;
+    try {
+      await call('DELETE', `/v1/reviewSubmissionItems/${row.id}`);
+      console.log(`  free · removed item ${row.id}`);
+    } catch (error) {
+      console.log(`  free · item ${row.id} refused: ${error.message}`);
+      if (error.data) console.log(`  free · it said: ${JSON.stringify(error.data).slice(0, 600)}`);
+    }
+  }
+  const after = await call('GET', `/v1/reviewSubmissions/${submissionId}/items?limit=50`).catch(() => null);
+  return (after?.data || []).length;
+}
+
 async function publishForReview(app) {
   await resolveRejectedItems(app);
   const drafts = await draftsFor(app);
@@ -1817,11 +1851,20 @@ async function publishForReview(app) {
   }
   const version = await iosVersion(app);
   console.log(`  publish · version ${version.attributes?.versionString} · ${version.attributes?.appStoreState}`);
-  const productCount = (await existingProducts(app)).size;
-  if (count < 1 + productCount) {
-    console.log(`  publish · refused: ${count} item(s) but expected ${1 + productCount} (the version plus every product)`);
-    console.log('  publish · the products would go to the store unreviewed');
-    return false;
+  if (FREE_RELEASE) {
+    const left = await dropProductItems(open.id, version.id);
+    console.log(`  publish · free release · ${left} item(s) left in the draft`);
+    if (left !== 1) {
+      console.log('  publish · refused: a free release submits the version alone, and the draft still holds more');
+      return false;
+    }
+  } else {
+    const productCount = (await existingProducts(app)).size;
+    if (count < 1 + productCount) {
+      console.log(`  publish · refused: ${count} item(s) but expected ${1 + productCount} (the version plus every product)`);
+      console.log('  publish · the products would go to the store unreviewed');
+      return false;
+    }
   }
   // Apple allows exactly one of (platform, canceled, submitted) per request:
   // sending platform alongside submitted answers 409

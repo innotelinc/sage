@@ -45,6 +45,10 @@ on:
         description: Submit the draft to App Review — the step that actually publishes
         type: boolean
         default: false
+      free:
+        description: Free release — submit the version alone and leave the three products unsubmitted for a later version
+        type: boolean
+        default: false
       certs:
         description: Certificates on this team — `list`, or `purge-dev` to delete the development ones (distribution is never touched)
         type: string
@@ -79,6 +83,7 @@ jobs:
           LISTING: ${{ inputs.listing }}
           WITHDRAW: ${{ inputs.withdraw }}
           PUBLISH: ${{ inputs.publish }}
+          FREE_RELEASE: ${{ inputs.free }}
           CERTS: ${{ inputs.certs }}
           TESTFLIGHT: ${{ inputs.testflight }}
           REPLACE_SHOTS: ${{ inputs.reshoot }}
