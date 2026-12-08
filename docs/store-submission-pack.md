@@ -217,7 +217,10 @@ Apple ID may pay, which is the fastest thing to send us if it happens again.
 
 **The order that actually clears this:** sign the agreement (Account Holder, Business →
 Agreements) → confirm `IAP_MINT_URL` on the server → set `PURCHASES_ENABLED = true` in
-both `public/app.js` and `src/iap.mjs` → archive build 105 and let TestFlight upload it →
+both `public/app.js` and `src/iap.mjs`, and reword the Settings → Session line that still
+reads *Sessions are included in this build: there is nothing to buy* — that fieldset is
+not behind the switch, so leaving it would contradict the panel the reviewer is being
+sent to → archive build 105 and let TestFlight upload it →
 `-f attach=true` → reply above → `-f publish=true`. A sandbox purchase must work before
 sending the reply: the reviewer will try it, and a second empty product list is a second
 rejection.
