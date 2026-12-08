@@ -359,6 +359,23 @@ async function reportProductStatus(app, iap) {
     }
     const versions = (await optional(`/v2/inAppPurchases/${found.id}/versions?limit=50`))?.data || [];
     const latest = versions.map((item) => String(item.attributes?.state || 'unknown')).join(', ') || 'no version';
+    // A withdrawn version is read-only, but what it was judged on may still be there:
+    // these reads say so instead of assuming it. The screenshot is asked for twice
+    // because the script uploads through the product-level (deprecated) path.
+    const newest = versions.slice().sort((a, b) => (b.attributes?.version || 0) - (a.attributes?.version || 0))[0];
+    const locs = newest
+      ? await optional(`/v1/inAppPurchaseVersions/${newest.id}/localizations?limit=50`).catch(() => null)
+      : null;
+    const images = newest
+      ? await optional(`/v1/inAppPurchaseVersions/${newest.id}/images?limit=10`).catch(() => null)
+      : null;
+    const productShot = await optional(`/v2/inAppPurchases/${found.id}/appStoreReviewScreenshot`).catch(() => null);
+    const locList = locs?.data || [];
+    const shot = images?.data?.[0];
+    const copy =
+      `copy · ${locList.length ? locList.map((item) => `${item.attributes?.locale || '?'} "${item.attributes?.name || ''}"`).join(', ') : 'NONE'}` +
+      ` · version image ${shot ? `${shot.attributes?.fileName || 'file'}${shot.attributes?.uploaded ? '' : ' (not uploaded)'}` : 'NONE'}` +
+      ` · product screenshot ${productShot?.data ? productShot.data.attributes?.fileName || 'present' : 'NONE'}`;
     const availability = await optional(`/v2/inAppPurchases/${found.id}/inAppPurchaseAvailability`).catch(() => null);
     const territories = availability?.data?.relationships?.availableTerritories?.data?.length;
     const newTerritories = availability?.data?.attributes?.availableInNewTerritories;
@@ -405,6 +422,7 @@ async function reportProductStatus(app, iap) {
       territories: priceRows ?? (typeof territories === 'number' ? territories : null),
       priced: Boolean(schedule?.data),
       price: basePrice ? Number(basePrice) : null,
+      copy,
     });
     console.log(
       `  ${plan.productId.padEnd(38)} ${String(found.attributes?.state || 'unknown')} · version ${latest} · ` +
@@ -413,6 +431,7 @@ async function reportProductStatus(app, iap) {
           : 'NOT ON SALE in any territory') +
         ` · ${priced}`
     );
+    console.log(`    ${copy}`);
   }
   const drafts = (await draftsFor(app).catch(() => null)) || [];
   const open = drafts.find((item) =>
