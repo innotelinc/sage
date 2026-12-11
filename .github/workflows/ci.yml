@@ -118,3 +118,7 @@ jobs:
       # A chunk becomes a note, or a counted drop. Neither may end the broadcast.
       - name: Broadcast audio lands as a note
         run: node scripts/test-broadcast-audio.mjs
+      # The analysis export is a document: a PDF whose objects are not where its
+      # table says is a file no reader will open, and that has to fail here.
+      - name: The analysis export is a readable document
+        run: node scripts/test-analysis.mjs

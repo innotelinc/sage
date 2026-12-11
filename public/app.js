@@ -18,6 +18,7 @@ function resetContentScroll() {
 }
 import { searchCourses } from './search.js';
 import { gatherUnderstanding } from './understand.js';
+import { analysisMarkdown, analysisPdf, buildAnalysis } from './analysis.js';
 import {
   captureConflict,
   describe,
@@ -2583,6 +2584,46 @@ function exportPack() {
   const day = new Date().toISOString().slice(0, 10);
   downloadText(`sage-${slugFile(pack.course, 'course')}-${day}.sagepack.json`, JSON.stringify(pack, null, 2), 'application/json');
   toast(`Study pack saved · ${packCounts(pack)}`);
+}
+
+/* ── analysis exports ─────────────────────────────────────── */
+/* A study pack carries the course to another device; this is for working on the
+   course itself. The same record in the three shapes an analysis wants: a PDF to
+   read, Markdown to paste, JSON to compute over. */
+function analysisRecord() {
+  return buildAnalysis({
+    persona: state.persona,
+    language: state.language,
+    transcript: (state.session && state.session.transcript) || [],
+    notes: (state.session && state.session.notes) || [],
+    foundation: state.foundation || [],
+    history: state.history || {},
+    memory: state.memory || [],
+    evolution: state.evolution || [],
+  });
+}
+
+function downloadBlob(name, blob) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+}
+
+function exportAnalysis(format) {
+  const doc = analysisRecord();
+  const base = `sage-${slugFile(doc.course, 'course')}-${new Date().toISOString().slice(0, 10)}-analysis`;
+  const c = doc.counts;
+  const summary = `${c.transcript} transcript lines · ${c.notes} notes · ${c.documents} documents · ${c.answers} answers · ${c.quizzes} quiz items`;
+  if (format === 'json') {
+    downloadText(`${base}.json`, JSON.stringify(doc, null, 2), 'application/json');
+  } else if (format === 'markdown') {
+    downloadText(`${base}.md`, analysisMarkdown(doc), 'text/markdown');
+  } else {
+    downloadBlob(`${base}.pdf`, new Blob([analysisPdf(doc)], { type: 'application/pdf' }));
+  }
+  toast(`Analysis ${format === 'markdown' ? 'Markdown' : format.toUpperCase()} saved · ${summary}`);
 }
 
 function importPack(file) {
@@ -6077,6 +6118,9 @@ function bind() {
   $('btnEvolve').onclick = evolve;
   $('btnExport').onclick = exportMemory;
   $('btnPackExport').onclick = exportPack;
+  if ($('btnAnalysisPdf')) $('btnAnalysisPdf').onclick = () => exportAnalysis('pdf');
+  if ($('btnAnalysisMd')) $('btnAnalysisMd').onclick = () => exportAnalysis('markdown');
+  if ($('btnAnalysisJson')) $('btnAnalysisJson').onclick = () => exportAnalysis('json');
   $('btnPackImport').onclick = () => $('packFile').click();
   $('packFile').onchange = (event) => {
     const file = event.target.files?.[0];

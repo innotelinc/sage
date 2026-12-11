@@ -514,6 +514,9 @@
                 <button class="btn ghost" id="btnPackExport">Study pack ↓</button>
                 <button class="btn ghost" id="btnPackImport">Import pack</button>
                 <button class="btn ghost" id="btnRevision">Revision sheet</button>
+                <button class="btn ghost" id="btnAnalysisPdf">Analysis PDF ↓</button>
+                <button class="btn ghost" id="btnAnalysisMd">Analysis .md ↓</button>
+                <button class="btn ghost" id="btnAnalysisJson">Analysis .json ↓</button>
                 <button class="btn ghost danger" id="btnClearMemory">Wipe</button>
                 <input type="file" id="packFile" accept=".json,application/json" hidden />
               </div>
@@ -522,6 +525,11 @@
                 A study pack is one file: what was said in class, what it learned and corrected, every answer and quiz
                 item with the reasoning, and the material it relied on. Import it on another device to carry the course
                 across, or print the revision sheet the night before.
+              </p>
+              <p class="mini muted">
+                To work on the course rather than carry it: the analysis export writes the transcript, notes, every
+                document in full, the answers, quizzes, essays and what it learned as one PDF to read, one Markdown
+                file to paste into a tool, and one JSON file to compute over.
               </p>
             </div>
 
@@ -845,7 +853,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=5.1.2"></script>
+    <script type="module" src="/app.js?v=5.1.3"></script>
     <script type="module" src="/shell.js?v=5.1.1"></script>
     <script type="module" src="/profile.js?v=3.3.0"></script>
   </body>
