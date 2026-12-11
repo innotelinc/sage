@@ -291,6 +291,7 @@ function pdfSafe(value) {
   return str(value)
     .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
     .replace(/[\u201C\u201D\u201E]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
     .replace(/\u2026/g, '...')
     .replace(/\u00A0/g, ' ')
     .replace(/[\\()]/g, (ch) => `\\${ch}`)
