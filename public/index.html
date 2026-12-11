@@ -533,8 +533,9 @@
                 document in full, the answers, quizzes, essays and what it learned as one PDF to read, one Markdown
                 file to paste into a tool, and one JSON file to compute over. The bundle is a ZIP that adds the
                 lecture recording held on this device beside the transcript: a line marked (recording M:SS) is that
-                far into the audio file whose name says it starts there. <strong>All courses</strong> writes every
-                course in the workspace into one ZIP, one folder each.
+                far into the audio file whose name says it starts there. The recording is kept on the device, so a
+                bundle made after a reload still carries it. <strong>All courses</strong> writes every course in the
+                workspace into one ZIP, one folder each.
               </p>
             </div>
 
@@ -858,7 +859,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=5.1.4"></script>
+    <script type="module" src="/app.js?v=5.1.5"></script>
     <script type="module" src="/shell.js?v=5.1.1"></script>
     <script type="module" src="/profile.js?v=3.3.0"></script>
   </body>

@@ -4,6 +4,7 @@
 import { enqueue, forget, queued, pendingLabel } from './pending.js';
 import { putPhotos, getPhotos, dropPhotos } from './pending-images.js';
 import { cacheNote, cacheOnly, describeCache, hashDoc, planCache, reconcileDocs, stampDoc } from './library.js';
+import { forgetRecordings, loadRecordings, saveRecording } from './recordings.js';
 import { describeCapture, describeReply, directionOf, languageTag, trapFocusIndex } from './a11y.js';
 
 const $ = (id) => document.getElementById(id);
@@ -838,9 +839,14 @@ function dropAudio() {
   cap.audioBytes = 0;
 }
 
-function keepAudio(blob, startedAt) {
+/* `runStart` is the base of the run this segment belongs to. It is passed in
+   rather than read from cap.audioStart because stopping listening resets that
+   clock, and the last segment arrives after the stop: read from the global, the
+   tail of a lecture would be filed at 0:00 and play from the wrong place. */
+function keepAudio(blob, startedAt, runStart = cap.audioStart) {
   if (!blob || !blob.size) return;
-  cap.audioChunks.push({ start: audioOffset(startedAt), blob, url: URL.createObjectURL(blob) });
+  const start = runStart ? Math.max(0, Math.round((startedAt - runStart) / 1000)) : 0;
+  cap.audioChunks.push({ start, blob, url: URL.createObjectURL(blob) });
   cap.audioBytes += blob.size;
   // An hour of lecture is worth keeping; a whole term is not.
   while (cap.audioBytes > AUDIO_KEEP_BYTES && cap.audioChunks.length > 1) {
@@ -848,6 +854,38 @@ function keepAudio(blob, startedAt) {
     cap.audioBytes -= old.blob.size;
     URL.revokeObjectURL(old.url);
   }
+  // The tab is not a shelf. The same segment goes to the store, so a reload no
+  // longer leaves every transcript position pointing at a file that is gone, and
+  // an analysis bundle made afterwards still carries the lecture.
+  saveRecording({ courseId: activeCourse()?.id || state.activeId, start, at: Date.now(), type: blob.type, blob }).catch(() => {});
+}
+
+/* A course's lecture comes back when the course is opened, rather than at the
+   moment the microphone starts: exporting after a restart is the case this is for. */
+async function restoreRecordings() {
+  const courseId = state.activeId;
+  let kept = [];
+  try {
+    kept = await loadRecordings(courseId);
+  } catch {
+    return;
+  }
+  // A listen run owns the chunks. If one started while this read was in flight,
+  // what it is recording now is newer than what the store held.
+  if (state.activeId !== courseId || cap.listenOn || cap.audioChunks.length) return;
+  if (!kept.length) return;
+  cap.audioChunks = kept.map((row) => ({
+    start: Number(row.start) || 0,
+    blob: row.blob,
+    url: URL.createObjectURL(row.blob),
+  }));
+  cap.audioBytes = cap.audioChunks.reduce((sum, chunk) => sum + (chunk.blob?.size || 0), 0);
+}
+
+function restoreCourseAudio() {
+  if (cap.listenOn || cap.recorder) return;
+  dropAudio();
+  restoreRecordings().catch(() => {});
 }
 
 function stampSeconds(stamp) {
@@ -1075,6 +1113,7 @@ function startRecorder() {
   }
   const chunks = [];
   const chunkStart = Date.now();
+  const runStart = cap.audioStart || chunkStart;
   rec.ondataavailable = (event) => {
     if (event.data && event.data.size) chunks.push(event.data);
   };
@@ -1083,7 +1122,7 @@ function startRecorder() {
     const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
     // Only a lecture is kept. Another app's audio is read and then dropped: it is
     // not ours to store, and the point is the text, not a copy of the book.
-    if (cap.keepRecordings) keepAudio(blob, chunkStart);
+    if (cap.keepRecordings) keepAudio(blob, chunkStart, runStart);
     // A device share opened before playback is a silent track: sending it would
     // spend a request to learn that nothing was said, once every twelve seconds.
     if (blob.size > 3000 && (cap.keepRecordings || cap.heardSound)) await transcribeBlob(blob);
@@ -1425,6 +1464,9 @@ async function startListening() {
   // A listen run is one recording: its offsets start at zero, and the last
   // one is dropped rather than mixed into this one.
   dropAudio();
+  // One run is one recording. A lecture starting now replaces the last one on the
+  // device as well, or two runs would answer the same offset with two files.
+  forgetRecordings(state.activeId).catch(() => {});
   cap.audioStart = Date.now();
   // iOS suspends the capture audio session the instant anything else claims it —
   // a lesson video with sound is enough — and the microphone track ends without
@@ -2261,6 +2303,7 @@ function switchCourse(id, options = {}) {
   hydrateFeeds();
   renderPackStatus();
   renderFoundation();
+  restoreCourseAudio();
   const name = $('agentName');
   if (name) name.textContent = state.persona.name || 'Sage';
   if (!options.silent) {
@@ -2353,6 +2396,7 @@ function removeCourse() {
   state.courses = state.courses.filter((entry) => entry.id !== course.id);
   state.timetable = state.timetable.filter((slot) => slot.courseId !== course.id);
   state.activeId = state.courses[0].id;
+  forgetRecordings(course.id).catch(() => {});
   hydrateActive();
   persist();
   renderCourseUi();
@@ -6288,6 +6332,8 @@ loadState();
 bind();
 $('agentName').textContent = state.persona.name;
 renderCourseUi();
+// The lecture of the course that opens: kept from the last visit, not re-recorded.
+restoreCourseAudio();
 $('ttsToggle').checked = state.settings.tts;
 renderMemory();
 hydrateFeeds();

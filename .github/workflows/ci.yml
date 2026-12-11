@@ -126,3 +126,7 @@ jobs:
       # agree is a file no tool will open, and the audio has to be inside it.
       - name: The bundle holds the audio beside the transcript
         run: node scripts/test-bundle.mjs
+      # The stored lecture is megabytes: a course that never trims fills the device,
+      # and one that trims the newest chunk loses the part still being heard.
+      - name: The store keeps the newest lecture and does not overgrow
+        run: node scripts/test-recordings.mjs
