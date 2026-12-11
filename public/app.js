@@ -19,6 +19,7 @@ function resetContentScroll() {
 import { searchCourses } from './search.js';
 import { gatherUnderstanding } from './understand.js';
 import { analysisMarkdown, analysisPdf, buildAnalysis } from './analysis.js';
+import { analysisBundle, bundleName, workspaceBundle, workspaceBundleName } from './bundle.js';
 import {
   captureConflict,
   describe,
@@ -2588,19 +2589,46 @@ function exportPack() {
 
 /* ── analysis exports ─────────────────────────────────────── */
 /* A study pack carries the course to another device; this is for working on the
-   course itself. The same record in the three shapes an analysis wants: a PDF to
-   read, Markdown to paste, JSON to compute over. */
-function analysisRecord() {
+   course itself. The same record in the three shapes an analysis wants — a PDF to
+   read, Markdown to paste, JSON to compute over — and a bundle that adds the
+   lecture recording held on this device beside the transcript. */
+function analysisRecord(course = null, audio = []) {
+  const active = !course || course.id === state.activeId;
+  const from = active ? state : course;
   return buildAnalysis({
-    persona: state.persona,
+    persona: from.persona,
     language: state.language,
-    transcript: (state.session && state.session.transcript) || [],
-    notes: (state.session && state.session.notes) || [],
-    foundation: state.foundation || [],
-    history: state.history || {},
-    memory: state.memory || [],
-    evolution: state.evolution || [],
+    transcript: (from.session && from.session.transcript) || [],
+    notes: (from.session && from.session.notes) || [],
+    foundation: from.foundation || [],
+    history: from.history || {},
+    memory: from.memory || [],
+    evolution: from.evolution || [],
+    audio,
   });
+}
+
+/* The lecture as it sits on this device, in the order it was recorded. The file
+   name carries its start, because that is what joins it to the transcript: an
+   offset in a line is a position in the file whose start is at or before it. */
+function deviceAudio() {
+  const pad = (value) => String(value).padStart(2, '0');
+  return [...(cap.audioChunks || [])]
+    .filter((chunk) => chunk?.blob?.size)
+    .sort((a, b) => a.start - b.start)
+    .map((chunk, index) => {
+      const type = String(chunk.blob.type || 'audio/webm');
+      const ext = /mp4|m4a|aac/.test(type) ? 'm4a' : /wav/.test(type) ? 'wav' : /ogg/.test(type) ? 'ogg' : 'webm';
+      const start = Math.max(0, Math.round(Number(chunk.start) || 0));
+      const stamp = `${pad(Math.floor(start / 60))}m${pad(start % 60)}s`;
+      return {
+        file: `audio/lecture-${String(index + 1).padStart(2, '0')}-${stamp}.${ext}`,
+        start,
+        bytes: chunk.blob.size,
+        type,
+        blob: chunk.blob,
+      };
+    });
 }
 
 function downloadBlob(name, blob) {
@@ -2611,19 +2639,56 @@ function downloadBlob(name, blob) {
   setTimeout(() => URL.revokeObjectURL(link.href), 4000);
 }
 
-function exportAnalysis(format) {
-  const doc = analysisRecord();
-  const base = `sage-${slugFile(doc.course, 'course')}-${new Date().toISOString().slice(0, 10)}-analysis`;
+function analysisSummary(doc) {
   const c = doc.counts;
-  const summary = `${c.transcript} transcript lines · ${c.notes} notes · ${c.documents} documents · ${c.answers} answers · ${c.quizzes} quiz items`;
-  if (format === 'json') {
-    downloadText(`${base}.json`, JSON.stringify(doc, null, 2), 'application/json');
-  } else if (format === 'markdown') {
-    downloadText(`${base}.md`, analysisMarkdown(doc), 'text/markdown');
-  } else {
-    downloadBlob(`${base}.pdf`, new Blob([analysisPdf(doc)], { type: 'application/pdf' }));
+  return `${c.transcript} transcript lines · ${c.notes} notes · ${c.documents} documents · ${c.answers} answers · ${c.quizzes} quiz items`;
+}
+
+function recordingsSaid(count) {
+  return count ? `${count} recording${count === 1 ? '' : 's'} with it` : 'no recording on this device';
+}
+
+/* Every course in the workspace, one folder each, in one download. The recording
+   stays with the course that was open here: it is the device's own audio, not the
+   workspace's. */
+async function exportWorkspaceAnalysis(day) {
+  stashActive();
+  const audio = deviceAudio();
+  const courses = state.courses.map((course) => {
+    const mine = course.id === state.activeId ? audio : [];
+    return { doc: analysisRecord(course, mine), audio: mine };
+  });
+  const bytes = await workspaceBundle(courses);
+  const first = courses[0]?.doc;
+  downloadBlob(workspaceBundleName(first), new Blob([bytes], { type: 'application/zip' }));
+  toast(`All ${courses.length} course${courses.length === 1 ? '' : 's'} saved · ${recordingsSaid(audio.length)}`);
+}
+
+async function exportAnalysis(format) {
+  const day = new Date().toISOString().slice(0, 10);
+  try {
+    if (format === 'all') return await exportWorkspaceAnalysis(day);
+    const audio = format === 'bundle' ? deviceAudio() : [];
+    const doc = analysisRecord(null, audio);
+    const base = `sage-${slugFile(doc.course, 'course')}-${day}-analysis`;
+    const summary = analysisSummary(doc);
+    if (format === 'bundle') {
+      const bytes = await analysisBundle(doc, audio);
+      downloadBlob(bundleName(doc), new Blob([bytes], { type: 'application/zip' }));
+      toast(`Analysis bundle saved · ${recordingsSaid(audio.length)} · ${summary}`);
+      return;
+    }
+    if (format === 'json') {
+      downloadText(`${base}.json`, JSON.stringify(doc, null, 2), 'application/json');
+    } else if (format === 'markdown') {
+      downloadText(`${base}.md`, analysisMarkdown(doc), 'text/markdown');
+    } else {
+      downloadBlob(`${base}.pdf`, new Blob([analysisPdf(doc)], { type: 'application/pdf' }));
+    }
+    toast(`Analysis ${format === 'markdown' ? 'Markdown' : format.toUpperCase()} saved · ${summary}`);
+  } catch (error) {
+    toast(`Could not make the export: ${error.message}`, 'error');
   }
-  toast(`Analysis ${format === 'markdown' ? 'Markdown' : format.toUpperCase()} saved · ${summary}`);
 }
 
 function importPack(file) {
@@ -6121,6 +6186,8 @@ function bind() {
   if ($('btnAnalysisPdf')) $('btnAnalysisPdf').onclick = () => exportAnalysis('pdf');
   if ($('btnAnalysisMd')) $('btnAnalysisMd').onclick = () => exportAnalysis('markdown');
   if ($('btnAnalysisJson')) $('btnAnalysisJson').onclick = () => exportAnalysis('json');
+  if ($('btnAnalysisBundle')) $('btnAnalysisBundle').onclick = () => exportAnalysis('bundle');
+  if ($('btnAnalysisAll')) $('btnAnalysisAll').onclick = () => exportAnalysis('all');
   $('btnPackImport').onclick = () => $('packFile').click();
   $('packFile').onchange = (event) => {
     const file = event.target.files?.[0];

@@ -79,6 +79,17 @@ export function buildAnalysis(source = {}, options = {}) {
       text: str(doc.text),
     }));
 
+  /* The lecture recording held on this device. Only the facts travel in the
+     record: the bytes themselves stay beside it, in the bundle. */
+  const audio = asList(source.audio)
+    .map((item) => ({
+      file: str(item?.file),
+      start: Math.max(0, Math.round(Number(item?.start) || 0)),
+      bytes: Math.max(0, Math.round(Number(item?.bytes) || 0)),
+      type: str(item?.type || 'audio/webm'),
+    }))
+    .filter((item) => item.file);
+
   const entries = (kind) => asList(history[kind]).map(plain).filter(Boolean);
 
   const doc = {
@@ -96,6 +107,7 @@ export function buildAnalysis(source = {}, options = {}) {
       traits: asList(persona.traits).map(str),
     },
     transcript,
+    audio,
     notes,
     documents,
     answers: entries('answers'),
@@ -111,6 +123,8 @@ export function buildAnalysis(source = {}, options = {}) {
 
   doc.counts = {
     transcript: transcript.length,
+    audio: audio.length,
+    audioBytes: audio.reduce((sum, item) => sum + item.bytes, 0),
     notes: notes.length,
     documents: documents.length,
     documentChars: documents.reduce((sum, item) => sum + item.chars, 0),
@@ -129,9 +143,16 @@ export function buildAnalysis(source = {}, options = {}) {
 
 const line = (value) => str(value).replace(/\r\n?/g, '\n').trim();
 
+/* A size a reader can judge: a lecture fragment is kilobytes, a term is megabytes. */
+function sizeOf(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
 function countLine(doc) {
   const c = doc.counts;
-  return [
+  const parts = [
     `${c.transcript} transcript line${c.transcript === 1 ? '' : 's'}`,
     `${c.notes} note${c.notes === 1 ? '' : 's'}`,
     `${c.documents} document${c.documents === 1 ? '' : 's'} (${c.documentChars.toLocaleString()} characters)`,
@@ -139,7 +160,9 @@ function countLine(doc) {
     `${c.quizzes} quiz item${c.quizzes === 1 ? '' : 's'}`,
     `${c.essays} essay${c.essays === 1 ? '' : 's'}`,
     `${c.papers} practice paper${c.papers === 1 ? '' : 's'}`,
-  ].join(' · ');
+  ];
+  if (c.audio) parts.push(`${c.audio} recording${c.audio === 1 ? '' : 's'} (${sizeOf(c.audioBytes)})`);
+  return parts.join(' · ');
 }
 
 /** The same record as a plain-text document, for reading or pasting into an analysis. */
@@ -170,6 +193,15 @@ export function analysisMarkdown(doc) {
     push('## Transcript', '');
     for (const entry of doc.transcript) {
       push(`- ${clockOf(entry.at)}${Number.isFinite(entry.offset) ? ` (recording ${hms(entry.offset)})` : ''} — ${line(entry.text)}`);
+    }
+    push('');
+  }
+
+  if (asList(doc.audio).length) {
+    push('## Recordings on this device', '');
+    push('The audio file beside this document, in the order it was recorded. A line marked (recording M:SS) is that far into the file whose start is the latest one at or before it.', '');
+    for (const item of doc.audio) {
+      push(`- ${item.file} — starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
     }
     push('');
   }
@@ -464,6 +496,14 @@ function analysisBlocks(doc) {
       const when = clockOf(entry.at);
       const offset = Number.isFinite(Number(entry.offset)) ? ` (recording ${hms(entry.offset)})` : '';
       add('bullet', `${when}${offset} — ${entry.text}`);
+    }
+  }
+
+  if (asList(doc.audio).length) {
+    add('h2', 'Recordings on this device');
+    add('meta', 'The audio file beside this document. A line marked (recording M:SS) is that far into the file whose start is the latest one at or before it.');
+    for (const item of doc.audio) {
+      add('bullet', `${item.file} — starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
     }
   }
 

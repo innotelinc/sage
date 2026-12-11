@@ -122,3 +122,7 @@ jobs:
       # table says is a file no reader will open, and that has to fail here.
       - name: The analysis export is a readable document
         run: node scripts/test-analysis.mjs
+      # The bundle is an archive: a directory, a CRC and a stored size that do not
+      # agree is a file no tool will open, and the audio has to be inside it.
+      - name: The bundle holds the audio beside the transcript
+        run: node scripts/test-bundle.mjs
