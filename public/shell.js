@@ -369,7 +369,10 @@ function showNet(show, text) {
 
 async function probe() {
   try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
+    // A bundled build has no server on its own origin, so the probe asks the
+    // deployed host as well: without this the banner showed on every launch of
+    // the app, saying the server was unreachable while it was answering.
+    const res = await fetch((window.__SAGE_API__ || '') + '/api/health', { cache: 'no-store' });
     showNet(!res.ok, res.ok ? '' : 'The Sage server answered oddly. Retry in a moment.');
     return res.ok;
   } catch {

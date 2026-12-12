@@ -347,6 +347,36 @@ function ensureSyncKey() {
   return state.settings.syncKey;
 }
 
+/* A deployment made before the sync key existed does not name x-sage-sync in its
+   CORS answer, so the browser blocks every call that carries the key before it
+   leaves. Safari reports that block as "Load failed", so the app said it could
+   not reach the agent server while the server was up and answering. The call is
+   retried once without the key, which a server that old never asks for, and that
+   answer decides the later calls: a 401 or 403 on the keyless call means this
+   server does want the key, so the key goes back on. */
+let keylessServer = false;
+async function sageFetch(url, init = {}) {
+  const headers = { ...(init.headers || {}) };
+  if (keylessServer || !headers['x-sage-sync']) {
+    delete headers['x-sage-sync'];
+    return fetch(url, { ...init, headers });
+  }
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    const bare = { ...headers };
+    delete bare['x-sage-sync'];
+    let res;
+    try {
+      res = await fetch(url, { ...init, headers: bare });
+    } catch {
+      throw error;
+    }
+    keylessServer = res.status !== 401 && res.status !== 403;
+    return res;
+  }
+}
+
 /** The link another device or the web copy opens to read the same courses. A
     phone shell has no shareable address of its own, so the web host is used. */
 function syncLink() {
@@ -450,7 +480,7 @@ async function pushWorkspace(announce = false, depth = 0) {
   const snapshot = workspaceSnapshot();
   const headers = { 'content-type': 'application/json' };
   headers['x-sage-sync'] = ensureSyncKey();
-  const res = await fetch(apiUrl('/api/workspace'), {
+  const res = await sageFetch(apiUrl('/api/workspace'), {
     method: 'PUT',
     headers,
     body: JSON.stringify({ baseRev: sync.rev, workspace: snapshot }),
@@ -680,7 +710,7 @@ async function api(path, options = {}) {
   }
   let res;
   try {
-    res = await fetch(apiUrl(path), { method: options.method || (body ? 'POST' : 'GET'), headers, body });
+    res = await sageFetch(apiUrl(path), { method: options.method || (body ? 'POST' : 'GET'), headers, body });
   } catch (error) {
     throw new Error(`Cannot reach the agent server (${error.message}).`);
   }
@@ -3002,7 +3032,7 @@ async function speakLocal(text) {
   try {
     const headers = { 'content-type': 'application/json' };
     headers['x-sage-sync'] = ensureSyncKey();
-    const res = await fetch(apiUrl('/api/tts'), {
+    const res = await sageFetch(apiUrl('/api/tts'), {
       method: 'POST',
       headers,
       body: JSON.stringify({ text: text.slice(0, 1500), voice: state.settings.ttsVoice || '' }),
@@ -5666,7 +5696,7 @@ async function pushLiveSession() {
   if (handoff.state === 'local') return;
   handoff.lastPush = Date.now();
   try {
-    const res = await fetch(apiUrl('/api/live'), {
+    const res = await sageFetch(apiUrl('/api/live'), {
       method: 'PUT',
       headers: liveHeaders(),
       body: JSON.stringify({ session: liveSnapshot() }),
@@ -5700,7 +5730,7 @@ function queueLivePush() {
 async function pollLiveSession() {
   if (handoff.state === 'local') return;
   try {
-    const res = await fetch(apiUrl('/api/live'), { headers: liveHeaders() });
+    const res = await sageFetch(apiUrl('/api/live'), { headers: liveHeaders() });
     if (res.status === 401 || res.status === 501) {
       handoff.state = 'local';
       renderHandoff();
