@@ -48,12 +48,13 @@ function courseReadme(doc, audio) {
     'analysis.json   the same record, to compute over',
   ];
   if (audio.length) {
+    const takes = new Set(audio.map((item) => Number(item.take) || 0)).size;
     lines.push(
       'audio/          the lecture recordings held on this device, beside the transcript',
       '',
-      'A transcript line carries a position, written (recording 12:04). Each recording',
-      'file starts at the position in its name, so the line is that far into that file,',
-      'or into the next file that starts before it.'
+      `Each file is one take: ${takes} take${takes === 1 ? '' : 's'} in all. The name carries the`,
+      'day and clock the take started, and where inside it the file starts. A transcript',
+      'line marked (recording 12:04 of take 09:15) belongs to the take named in the line.'
     );
   } else {
     lines.push(
@@ -77,7 +78,8 @@ function workspaceReadme(index) {
     '                lecture recording when this device holds it',
     '',
     'A recording stays on the device that made it, so it sits with the course that was',
-    'open here. Every other course carries its transcript and no audio.',
+    'open here. Every other course carries its transcript and no audio. Inside a course,',
+    'each Listen run is its own take, and a new run leaves the earlier ones where they are.',
     '',
   ];
   for (const course of index.courses) {

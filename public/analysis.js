@@ -37,6 +37,14 @@ function clockOf(at) {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+/* A take is named by the hour and minute it started: seconds in every line would
+   be noise, and a lecture never starts and ends inside the same minute. */
+function minuteOf(at) {
+  const date = new Date(Number(at));
+  if (Number.isNaN(date.getTime())) return '';
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 function hms(ms) {
   if (!Number.isFinite(Number(ms))) return '';
   const total = Math.max(0, Math.floor(Number(ms) / 1000));
@@ -59,6 +67,9 @@ export function buildAnalysis(source = {}, options = {}) {
     .map((line) => ({
       at: Number(line?.at) || 0,
       ...(Number.isFinite(Number(line?.offset)) ? { offset: Number(line.offset) } : {}),
+      // Which take the line was heard in: an offset alone answers with the wrong
+      // lecture once a course holds more than one.
+      ...(Number(line?.take) ? { take: Number(line.take) } : {}),
       text: str(line?.text),
     }))
     .filter((line) => line.text.trim());
@@ -87,6 +98,8 @@ export function buildAnalysis(source = {}, options = {}) {
       start: Math.max(0, Math.round(Number(item?.start) || 0)),
       bytes: Math.max(0, Math.round(Number(item?.bytes) || 0)),
       type: str(item?.type || 'audio/webm'),
+      // The take this segment belongs to, as the moment it started.
+      take: Number(item?.take) ? new Date(Number(item.take)).toISOString() : '',
     }))
     .filter((item) => item.file);
 
@@ -192,16 +205,19 @@ export function analysisMarkdown(doc) {
   if (doc.transcript.length) {
     push('## Transcript', '');
     for (const entry of doc.transcript) {
-      push(`- ${clockOf(entry.at)}${Number.isFinite(entry.offset) ? ` (recording ${hms(entry.offset)})` : ''} — ${line(entry.text)}`);
+      const take = entry.take ? ` of take ${minuteOf(entry.take)}` : '';
+      const moment = Number.isFinite(entry.offset) ? hms(Number(entry.offset) * 1000) : '';
+      push(`- ${clockOf(entry.at)}${moment ? ` (recording ${moment}${take})` : ''} — ${line(entry.text)}`);
     }
     push('');
   }
 
   if (asList(doc.audio).length) {
     push('## Recordings on this device', '');
-    push('The audio file beside this document, in the order it was recorded. A line marked (recording M:SS) is that far into the file whose start is the latest one at or before it.', '');
+    push('The audio files beside this document, one take per Listen run. A line marked (recording M:SS of take HH:MM) is that far into the file of that take.', '');
     for (const item of doc.audio) {
-      push(`- ${item.file} — starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
+      const take = item.take ? `${new Date(item.take).toLocaleString()} · ` : '';
+      push(`- ${item.file} — ${take}starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
     }
     push('');
   }
@@ -494,16 +510,18 @@ function analysisBlocks(doc) {
     add('h2', 'Transcript');
     for (const entry of doc.transcript) {
       const when = clockOf(entry.at);
-      const offset = Number.isFinite(Number(entry.offset)) ? ` (recording ${hms(entry.offset)})` : '';
+      const take = entry.take ? ` of take ${minuteOf(entry.take)}` : '';
+      const offset = Number.isFinite(Number(entry.offset)) ? ` (recording ${hms(Number(entry.offset) * 1000)}${take})` : '';
       add('bullet', `${when}${offset} — ${entry.text}`);
     }
   }
 
   if (asList(doc.audio).length) {
     add('h2', 'Recordings on this device');
-    add('meta', 'The audio file beside this document. A line marked (recording M:SS) is that far into the file whose start is the latest one at or before it.');
+    add('meta', 'The audio files beside this document, one take per Listen run. A line marked (recording M:SS of take HH:MM) is that far into the file of that take.');
     for (const item of doc.audio) {
-      add('bullet', `${item.file} — starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
+      const take = item.take ? `${new Date(item.take).toLocaleString()} · ` : '';
+      add('bullet', `${item.file} — ${take}starts at ${hms(Number(item.start) * 1000)}, ${sizeOf(item.bytes)}, ${item.type}`);
     }
   }
 

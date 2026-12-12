@@ -8,7 +8,7 @@
  * Run: node scripts/test-recordings.mjs
  */
 import assert from 'node:assert/strict';
-import { planTrim } from '../public/recordings.js';
+import { audioFileName, mergeTakes, planTrim, takeStamp } from '../public/recordings.js';
 
 let passed = 0;
 function ok(label) {
@@ -65,5 +65,32 @@ ok('an oversized segment is dropped instead of filling the store');
 
 assert.deepEqual(planTrim([], 90 * MB), { dropped: [], bytes: 0 }, 'an empty store needs no eviction');
 ok('a course with no recording plans nothing');
+
+// Two lectures are two takes, and the time they started is in the name: an offset
+// alone would give both files the same name and one would overwrite the other.
+const monday = Date.UTC(2026, 11, 8, 9, 15, 0);
+const tuesday = Date.UTC(2026, 11, 9, 14, 5, 0);
+assert.equal(takeStamp(monday), '2026-12-08-0915', 'a take is stamped with its day and clock');
+const first = audioFileName(monday, 0, 'audio/webm;codecs=opus');
+const second = audioFileName(tuesday, 0, 'audio/webm;codecs=opus');
+assert.notEqual(first, second, 'two takes at 0:00 are two different files');
+assert.equal(first, 'audio/lecture-2026-12-08-0915-00m00s.webm', 'the name says which take, and where inside it');
+assert.equal(audioFileName(monday, 72, 'audio/mp4'), 'audio/lecture-2026-12-08-0915-01m12s.m4a', 'the extension follows the audio type');
+ok('every take gets its own file name');
+
+// The run still in memory is already stored, so a bundle must not hold it twice.
+const held = [
+  { take: monday, start: 0, blob: { size: 100 } },
+  { take: monday, start: 12, blob: { size: 50 } },
+];
+const live = [
+  { take: monday, start: 12, blob: { size: 50 } },
+  { take: tuesday, start: 0, blob: { size: 80 } },
+];
+const merged = mergeTakes(held, live);
+assert.equal(merged.length, 3, 'a segment already in the store is not added again');
+assert.deepEqual(merged.map((item) => item.take), [monday, monday, tuesday], 'the takes stay in the order they were recorded');
+assert.deepEqual(merged.map((item) => item.start), [0, 12, 0], 'each take keeps its own offsets');
+ok('the store and the live run merge without a duplicate');
 
 console.log(`\n${passed} passed`);

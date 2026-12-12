@@ -89,6 +89,24 @@ for (let i = 1; i < count; i += 1) {
 }
 ok(`all ${count - 1} objects sit at their recorded offsets`);
 
+// A course can hold several lectures, so an offset alone is not an answer: the line
+// has to say which take it was heard in, or replay asks the wrong recording.
+const takeAt = Date.UTC(2026, 11, 8, 9, 15, 0);
+const taken = buildAnalysis(
+  {
+    persona: { course: 'BIO 201' },
+    transcript: [{ at: takeAt + 12000, offset: 12, take: takeAt, text: 'A plant cell does not burst.' }],
+  },
+  { now: Date.UTC(2026, 11, 8, 10, 0, 0) }
+);
+const pad = (value) => String(value).padStart(2, '0');
+const takeClock = `${pad(new Date(takeAt).getHours())}:${pad(new Date(takeAt).getMinutes())}`;
+assert.equal(taken.transcript[0].take, takeAt, 'the record keeps the take of a transcript line');
+const takenText = new TextDecoder('latin1').decode(analysisPdf(taken));
+assert.ok(takenText.includes(`recording 00:12 of take ${takeClock}`), 'the PDF says which take a moment belongs to');
+assert.ok(analysisMarkdown(taken).includes(`recording 00:12 of take ${takeClock}`), 'the Markdown says the same');
+ok('a transcript line names the take it was heard in');
+
 // A long course runs onto more than one page, and the footer counts the pages.
 const long = buildAnalysis({ ...source, transcript: Array.from({ length: 400 }, (_, i) => ({ at: Date.UTC(2026, 11, 8, 9, 0, 0) + i * 1000, text: `Line ${i}: ${'the membrane and its gradient '.repeat(3)}` })) }, { now: Date.UTC(2026, 11, 8, 10, 0, 0) });
 const longText = new TextDecoder('latin1').decode(analysisPdf(long));

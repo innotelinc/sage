@@ -4,7 +4,7 @@
 import { enqueue, forget, queued, pendingLabel } from './pending.js';
 import { putPhotos, getPhotos, dropPhotos } from './pending-images.js';
 import { cacheNote, cacheOnly, describeCache, hashDoc, planCache, reconcileDocs, stampDoc } from './library.js';
-import { forgetRecordings, loadRecordings, saveRecording } from './recordings.js';
+import { audioFileName, forgetRecordings, loadRecordings, mergeTakes, saveRecording } from './recordings.js';
 import { describeCapture, describeReply, directionOf, languageTag, trapFocusIndex } from './a11y.js';
 
 const $ = (id) => document.getElementById(id);
@@ -815,6 +815,12 @@ const cap = {
   audioChunks: [],
   audioStart: 0,
   audioBytes: 0,
+  // Which Listen run is being recorded now, so its segments carry their take.
+  takeId: 0,
+  // The store is read when the audio is wanted, not when the app opens.
+  audioCache: null,
+  audioCacheFor: '',
+  audioMerged: null,
 };
 
 /* audio-only lectures: the recording stays on this device, so a note can be replayed */
@@ -845,47 +851,68 @@ function dropAudio() {
    tail of a lecture would be filed at 0:00 and play from the wrong place. */
 function keepAudio(blob, startedAt, runStart = cap.audioStart) {
   if (!blob || !blob.size) return;
-  const start = runStart ? Math.max(0, Math.round((startedAt - runStart) / 1000)) : 0;
-  cap.audioChunks.push({ start, blob, url: URL.createObjectURL(blob) });
+  const take = Number(runStart) || Date.now();
+  const start = Math.max(0, Math.round((startedAt - take) / 1000));
+  cap.audioChunks.push({ take, start, blob, url: URL.createObjectURL(blob) });
   cap.audioBytes += blob.size;
-  // An hour of lecture is worth keeping; a whole term is not.
+  // An hour of lecture is worth keeping in the tab; the store holds the term.
   while (cap.audioBytes > AUDIO_KEEP_BYTES && cap.audioChunks.length > 1) {
     const old = cap.audioChunks.shift();
     cap.audioBytes -= old.blob.size;
     URL.revokeObjectURL(old.url);
   }
-  // The tab is not a shelf. The same segment goes to the store, so a reload no
-  // longer leaves every transcript position pointing at a file that is gone, and
-  // an analysis bundle made afterwards still carries the lecture.
-  saveRecording({ courseId: activeCourse()?.id || state.activeId, start, at: Date.now(), type: blob.type, blob }).catch(() => {});
+  // The tab is not a shelf. The same segment goes to the store under its take, so
+  // a reload does not take the audio, and the next Listen run adds a take rather
+  // than erasing this one.
+  const entry = { take, start, bytes: blob.size, type: String(blob.type || 'audio/webm'), blob };
+  if (cap.audioMerged) cap.audioMerged.push(entry);
+  saveRecording({ courseId: activeCourse()?.id || state.activeId, take, start, at: Date.now(), type: blob.type, blob }).catch(() => {});
 }
 
-/* A course's lecture comes back when the course is opened, rather than at the
-   moment the microphone starts: exporting after a restart is the case this is for. */
-async function restoreRecordings() {
+function forgetAudioCache() {
+  cap.audioCache = null;
+  cap.audioCacheFor = '';
+  cap.audioMerged = null;
+}
+
+/* A course can hold hours of audio, so the store is read when the lecture is
+   wanted — an export, or a tap on a moment — rather than when the app opens. */
+async function storedAudio() {
   const courseId = state.activeId;
-  let kept = [];
+  if (cap.audioCache && cap.audioCacheFor === courseId) return cap.audioCache;
+  let rows = [];
   try {
-    kept = await loadRecordings(courseId);
+    rows = await loadRecordings(courseId);
   } catch {
-    return;
+    rows = [];
   }
-  // A listen run owns the chunks. If one started while this read was in flight,
-  // what it is recording now is newer than what the store held.
-  if (state.activeId !== courseId || cap.listenOn || cap.audioChunks.length) return;
-  if (!kept.length) return;
-  cap.audioChunks = kept.map((row) => ({
-    start: Number(row.start) || 0,
+  cap.audioCache = rows.map((row) => ({
+    take: Number(row.take) || Number(row.at) || 0,
+    start: Math.max(0, Number(row.start) || 0),
+    type: String(row.type || 'audio/webm'),
     blob: row.blob,
-    url: URL.createObjectURL(row.blob),
   }));
-  cap.audioBytes = cap.audioChunks.reduce((sum, chunk) => sum + (chunk.blob?.size || 0), 0);
+  cap.audioCacheFor = courseId;
+  return cap.audioCache;
 }
 
-function restoreCourseAudio() {
-  if (cap.listenOn || cap.recorder) return;
-  dropAudio();
-  restoreRecordings().catch(() => {});
+function liveAudio() {
+  return (cap.audioChunks || []).map((chunk) => ({
+    take: Number(chunk.take) || cap.takeId || 0,
+    start: Math.max(0, Number(chunk.start) || 0),
+    type: String(chunk.blob?.type || 'audio/webm'),
+    blob: chunk.blob,
+  }));
+}
+
+/* Every take of this course, newest last, read once and kept for the next tap. */
+async function courseAudio() {
+  if (cap.audioMerged) return cap.audioMerged;
+  const stored = await storedAudio();
+  // The course changed while the store was being read: its audio is not this one's.
+  if (cap.audioCacheFor !== state.activeId) return [];
+  cap.audioMerged = mergeTakes(stored, liveAudio());
+  return cap.audioMerged;
 }
 
 function stampSeconds(stamp) {
@@ -893,14 +920,23 @@ function stampSeconds(stamp) {
   return parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + (parts[1] || 0);
 }
 
-function playNoteOffset(stamp, label = 'lecture') {
+async function playNoteOffset(stamp, label = 'lecture') {
   const player = $('audioPlayer');
   const target = stampSeconds(stamp);
-  const chunk = [...cap.audioChunks].reverse().find((entry) => entry.start <= target);
-  if (!player || !chunk) {
+  let chunks = [];
+  try {
+    chunks = await courseAudio();
+  } catch {
+    chunks = [];
+  }
+  // The newest take that has a segment at or before this moment. Two takes can
+  // share a M:SS, and the one recorded last is the one a note means.
+  const chunk = [...chunks].reverse().find((entry) => entry.start <= target);
+  if (!player || !chunk?.blob) {
     toast('That part of the recording is no longer on the device.', 'error');
     return;
   }
+  chunk.url = chunk.url || URL.createObjectURL(chunk.blob);
   player.src = chunk.url;
   player.hidden = false;
   player.title = `${label} ${stamp}`;
@@ -986,7 +1022,13 @@ function updateStatus() {
 /* transcript */
 function pushTranscript(text, meta = {}) {
   const at = Date.now();
-  const entry = { text, at, ...meta, offset: cap.audioStart ? audioOffset(at) : null };
+  const entry = {
+    text,
+    at,
+    ...meta,
+    offset: cap.audioStart ? audioOffset(at) : null,
+    take: cap.audioStart ? cap.takeId || cap.audioStart : null,
+  };
   state.session.transcript.push(entry);
   cap.words += text.split(/\s+/).filter(Boolean).length;
   const feed = $('transcript');
@@ -1464,10 +1506,11 @@ async function startListening() {
   // A listen run is one recording: its offsets start at zero, and the last
   // one is dropped rather than mixed into this one.
   dropAudio();
-  // One run is one recording. A lecture starting now replaces the last one on the
-  // device as well, or two runs would answer the same offset with two files.
-  forgetRecordings(state.activeId).catch(() => {});
+  // Each run is its own take. An offset counts from the start of the lecture it
+  // was heard in, and a lecture that starts now leaves the earlier ones alone.
   cap.audioStart = Date.now();
+  cap.takeId = cap.audioStart;
+  forgetAudioCache();
   // iOS suspends the capture audio session the instant anything else claims it —
   // a lesson video with sound is enough — and the microphone track ends without
   // the page ever being told. Notice that and take the microphone back.
@@ -2303,7 +2346,7 @@ function switchCourse(id, options = {}) {
   hydrateFeeds();
   renderPackStatus();
   renderFoundation();
-  restoreCourseAudio();
+  forgetAudioCache();
   const name = $('agentName');
   if (name) name.textContent = state.persona.name || 'Sage';
   if (!options.silent) {
@@ -2397,6 +2440,7 @@ function removeCourse() {
   state.timetable = state.timetable.filter((slot) => slot.courseId !== course.id);
   state.activeId = state.courses[0].id;
   forgetRecordings(course.id).catch(() => {});
+  forgetAudioCache();
   hydrateActive();
   persist();
   renderCourseUi();
@@ -2655,24 +2699,19 @@ function analysisRecord(course = null, audio = []) {
 /* The lecture as it sits on this device, in the order it was recorded. The file
    name carries its start, because that is what joins it to the transcript: an
    offset in a line is a position in the file whose start is at or before it. */
-function deviceAudio() {
-  const pad = (value) => String(value).padStart(2, '0');
-  return [...(cap.audioChunks || [])]
-    .filter((chunk) => chunk?.blob?.size)
-    .sort((a, b) => a.start - b.start)
-    .map((chunk, index) => {
-      const type = String(chunk.blob.type || 'audio/webm');
-      const ext = /mp4|m4a|aac/.test(type) ? 'm4a' : /wav/.test(type) ? 'wav' : /ogg/.test(type) ? 'ogg' : 'webm';
-      const start = Math.max(0, Math.round(Number(chunk.start) || 0));
-      const stamp = `${pad(Math.floor(start / 60))}m${pad(start % 60)}s`;
-      return {
-        file: `audio/lecture-${String(index + 1).padStart(2, '0')}-${stamp}.${ext}`,
-        start,
-        bytes: chunk.blob.size,
-        type,
-        blob: chunk.blob,
-      };
-    });
+/* The lecture as it sits on this device, a take at a time. The name carries the
+   day and clock the take started, so two lectures are two files instead of two
+   names that both say 00m00s. */
+async function deviceAudio() {
+  const audio = await courseAudio();
+  return audio.map((item) => ({
+    file: audioFileName(item.take, item.start, item.type),
+    take: item.take,
+    start: item.start,
+    bytes: item.bytes,
+    type: item.type,
+    blob: item.blob,
+  }));
 }
 
 function downloadBlob(name, blob) {
@@ -2697,7 +2736,7 @@ function recordingsSaid(count) {
    workspace's. */
 async function exportWorkspaceAnalysis(day) {
   stashActive();
-  const audio = deviceAudio();
+  const audio = await deviceAudio();
   const courses = state.courses.map((course) => {
     const mine = course.id === state.activeId ? audio : [];
     return { doc: analysisRecord(course, mine), audio: mine };
@@ -2712,7 +2751,7 @@ async function exportAnalysis(format) {
   const day = new Date().toISOString().slice(0, 10);
   try {
     if (format === 'all') return await exportWorkspaceAnalysis(day);
-    const audio = format === 'bundle' ? deviceAudio() : [];
+    const audio = format === 'bundle' ? await deviceAudio() : [];
     const doc = analysisRecord(null, audio);
     const base = `sage-${slugFile(doc.course, 'course')}-${day}-analysis`;
     const summary = analysisSummary(doc);
@@ -5882,12 +5921,19 @@ function resetReaderEdit(blockId) {
 
 /* A moment plays from the recording held on this device, if this is the device that
    made it. The anchor is kept either way: the reader never pretends to have audio. */
-function playMoment(seconds, clock) {
-  const chunk = [...(cap.audioChunks || [])].reverse().find((item) => item.start <= seconds);
-  if (!chunk) {
+async function playMoment(seconds, clock) {
+  let chunks = [];
+  try {
+    chunks = await courseAudio();
+  } catch {
+    chunks = [];
+  }
+  const chunk = [...chunks].reverse().find((item) => item.start <= seconds);
+  if (!chunk?.blob) {
     toast(`Lecture ${clock} — that recording is on the device that made it, so this one cannot play it.`, 'error');
     return;
   }
+  chunk.url = chunk.url || URL.createObjectURL(chunk.blob);
   const audio = new Audio(chunk.url);
   audio.currentTime = Math.max(0, seconds - chunk.start);
   audio.play().then(() => toast(`Playing from ${clock}.`)).catch(() => toast('The recording could not be played.', 'error'));
@@ -6332,8 +6378,6 @@ loadState();
 bind();
 $('agentName').textContent = state.persona.name;
 renderCourseUi();
-// The lecture of the course that opens: kept from the last visit, not re-recorded.
-restoreCourseAudio();
 $('ttsToggle').checked = state.settings.tts;
 renderMemory();
 hydrateFeeds();

@@ -15,7 +15,53 @@ const DB_NAME = 'sage-recordings';
 const STORE = 'segments';
 const VERSION = 1;
 
-export const MAX_TOTAL_BYTES = 90 * 1024 * 1024;
+/* A term of lectures, not one afternoon: at 64 kbps an hour is about 30 MB, so
+   this holds roughly seventeen hours for a course. The oldest take leaves first. */
+export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+
+const pad = (value) => String(value).padStart(2, '0');
+
+/** The day and clock a Listen run started, as a file-safe stamp: 2026-12-11-0915. */
+export function takeStamp(take) {
+  const when = new Date(Number(take) || 0);
+  if (Number.isNaN(when.getTime()) || !Number(take)) return 'take';
+  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}-${pad(when.getHours())}${pad(when.getMinutes())}`;
+}
+
+/** The name of one segment: its take, then where inside that take it starts. */
+export function audioFileName(take, start, type = 'audio/webm') {
+  const kind = String(type || '');
+  const ext = /mp4|m4a|aac/.test(kind) ? 'm4a' : /wav/.test(kind) ? 'wav' : /ogg/.test(kind) ? 'ogg' : 'webm';
+  const seconds = Math.max(0, Math.round(Number(start) || 0));
+  return `audio/lecture-${takeStamp(take)}-${pad(Math.floor(seconds / 60))}m${pad(seconds % 60)}s.${ext}`;
+}
+
+/**
+ * The store and the run still in memory as one list, a take at a time. A segment
+ * that is already stored is not added twice when the run is still going.
+ */
+export function mergeTakes(stored = [], live = []) {
+  const seen = new Set();
+  const out = [];
+  for (const rows of [stored, live]) {
+    for (const row of rows || []) {
+      if (!row?.blob?.size) continue;
+      const take = Number(row.take) || 0;
+      const start = Math.max(0, Math.round(Number(row.start) || 0));
+      const key = `${take}:${start}:${row.blob.size}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        take,
+        start,
+        bytes: row.blob.size,
+        type: String(row.type || row.blob.type || 'audio/webm'),
+        blob: row.blob,
+      });
+    }
+  }
+  return out.sort((a, b) => a.take - b.take || a.start - b.start);
+}
 
 /**
  * Which stored segments have to go for the course to fit, oldest first. Pure, so
@@ -90,11 +136,12 @@ async function withStore(mode, run) {
 }
 
 /** Keep one segment of a lecture, without letting the course outgrow its budget. */
-export async function saveRecording({ courseId, start, at, type, blob }) {
+export async function saveRecording({ courseId, take, start, at, type, blob }) {
   if (!courseId || !blob?.size) return 0;
   const row = {
-    id: `${courseId}:${Number(at) || Date.now()}:${Math.round(Number(start) || 0)}`,
+    id: `${courseId}:${Number(take) || 0}:${Math.round(Number(start) || 0)}`,
     course: String(courseId),
+    take: Number(take) || 0,
     start: Math.max(0, Math.round(Number(start) || 0)),
     at: Number(at) || Date.now(),
     type: String(type || 'audio/webm'),
