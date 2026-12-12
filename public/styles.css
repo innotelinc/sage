@@ -924,7 +924,9 @@ input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--brand); 
 /* ── dialogs ───────────────────────────────────────────────────── */
 dialog {
   width: min(600px, calc(100vw - 32px));
-  max-height: min(86dvh, calc(var(--sage-vh, 100dvh) - 24px));
+  /* The cap leaves the island and the home bar alone: a dialog sized to the whole
+     screen put its own top edge, and its close button, under the island. */
+  max-height: calc(var(--sage-vh, 100dvh) - var(--safe-t) - var(--safe-b) - 24px);
   padding: var(--s5);
   border: 1px solid var(--line);
   border-radius: var(--r5);
@@ -1152,7 +1154,6 @@ body.sage-kb dialog {
 dialog.sheet {
   width: min(720px, calc(100vw - 32px));
   max-width: 720px;
-  max-height: min(88dvh, calc(var(--sage-vh, 100dvh) - 16px));
   padding: 0;
   border-radius: var(--r5);
   overflow: hidden;
@@ -1164,7 +1165,9 @@ dialog.sheet form {
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  max-height: min(88dvh, calc(var(--sage-vh, 100dvh) - 16px));
+  /* The dialog's own cap is the one that knows about the island, so the form
+     follows it instead of carrying a second, larger guess. */
+  max-height: inherit;
 }
 
 .sheet-hero {
@@ -1314,6 +1317,19 @@ dialog.sheet form {
 }
 .sheet-actions { display: flex; gap: var(--s2); }
 
+/* A centred dialog has half of the free space above it, which on a phone is less
+   than the island. On a phone the dialog is put against the top of the safe area
+   instead — the same anchor the keyboard rule already uses. */
+@media (max-width: 900px) {
+  dialog,
+  dialog.sheet {
+    inset-block: calc(var(--safe-t) + var(--s3)) auto;
+    margin-block: 0;
+    margin-inline: auto;
+    max-height: calc(var(--sage-vh, 100dvh) - var(--safe-t) - var(--safe-b) - 24px);
+  }
+}
+
 @media (max-width: 620px) {
   .sheet-hero { padding: var(--s4); }
   .sf-chips, .sf-block { padding-left: var(--s4); padding-right: var(--s4); }
@@ -1346,8 +1362,10 @@ dialog.sheet form {
 /* A citation is somewhere you can turn to: the chip opens the page it names. */
 .cite-chip { font: inherit; font-size: 12px; cursor: pointer; color: var(--brand); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; }
 .cite-chip:hover { border-color: var(--brand); }
-.cite-viewer { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(4, 7, 12, 0.72); z-index: 60; padding: 20px; }
-.cite-card { width: min(760px, 100%); max-height: 82vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r3); overflow: hidden; }
+/* The padding is what keeps the card off the island: the viewer centres the card
+   in its content box, so an inset here moves the card's top edge down with it. */
+.cite-viewer { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(4, 7, 12, 0.72); z-index: 60; padding: calc(20px + var(--safe-t)) 20px calc(20px + var(--safe-b)); }
+.cite-card { width: min(760px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r3); overflow: hidden; }
 .cite-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 13px; }
 .cite-body { overflow: auto; padding: 4px 15px 15px; }
 .cite-seg pre { margin: 4px 0 14px; white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; color: var(--text-2); }
