@@ -7,6 +7,11 @@ run, not a surprise a day later.
 Two things are needed: the application in Coolify, and two secrets plus one
 variable in GitHub. Everything else is in this repository.
 
+**The landing page stays on GitHub Pages.** `web/landing/` is published by
+`pages.yml` to <https://innotelinc.github.io/sage/> and does not move to Coolify.
+Coolify runs the app at `sage.innotel.tech`; the app still answers `/about` from
+its own copy of that page inside the image.
+
 ## 1. The application in Coolify
 
 Create a resource from this repository (`innotelinc/sage`), then set:
