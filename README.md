@@ -111,10 +111,11 @@ docker run -d --name sage -p 8787:8787 --env-file .env sage
 
 Your key is passed in at runtime from `.env`; `.dockerignore` keeps `.env`, `.git` and local state out of the
 image, so a built image is safe to share. Every setting is an ordinary environment variable: `AI_BASE_URL`,
-`OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`, `AI_TRANSCRIBE_MODEL`, `ACCESS_CODE`, `PORT`, and optionally `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL`.
+`OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`, `AI_TRANSCRIBE_MODEL`, `PORT`, and optionally `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL`.
 
 Run **exactly one container**. The relay keeps frames in the process's memory, so a second replica would never
-see what the first one received. Set `ACCESS_CODE` when the instance is reachable by anyone but you.
+see what the first one received. There is no access code to set: the app is free, and it sends its own model key
+with every request, so a stranger who finds the URL cannot spend your credits.
 
 ### Deploying the public instance
 
@@ -271,20 +272,27 @@ are not in English.
 
 ## Operator panel (`/admin`)
 
-The access code, and what the instance is doing, sit behind Cerulean SSO instead of an `.env` edit and a restart:
+What the instance is doing sits behind Cerulean SSO instead of an `.env` edit and a restart. There is no code to
+set, because the app needs none:
 
 | Step | What to do |
 | --- | --- |
 | 1 | In Authentik, create an OIDC provider and application for Sage with the redirect URI `https://sage.innotel.tech/admin/callback` |
 | 2 | Set `CERULEAN_ISSUER`, `CERULEAN_CLIENT_ID`, `CERULEAN_CLIENT_SECRET`, `SAGE_ADMIN_SECRET` (`openssl rand -base64 48`) and `SAGE_ADMIN_EMAILS` |
-| 3 | Open `/admin`, sign in with Cerulean, then set or replace the access code |
+| 3 | Open `/admin` and sign in with Cerulean |
 
-The code is kept as a salted SHA-256 digest in `data/settings.json` (mode 0600, on the `sage-data` volume), never in
-plain text, and it beats `ACCESS_CODE` from the environment once set here — including an explicit *remove the code*,
-which reopens the instance even while `ACCESS_CODE` is still in the container's environment. Sign-in is authorization
-code + PKCE with a state and nonce bound to a short-lived cookie; the session cookie is HMAC-signed for eight hours;
-every write is same-origin and CSRF-checked; an account signed in to Cerulean but absent from `SAGE_ADMIN_EMAILS` gets
-a 403, not a session. The panel also reports the instance's model routing and a seven-day tally of the calls it answered.
+The panel says how many course workspaces the server holds and where they are, and it cannot read one: a workspace
+belongs to an app's own sync key. Sign-in is authorization code + PKCE with a state and nonce bound to a short-lived
+cookie; the session cookie is HMAC-signed for eight hours; every write is same-origin and CSRF-checked; an account
+signed in to Cerulean but absent from `SAGE_ADMIN_EMAILS` gets a 403, not a session. The panel also reports the
+instance's model routing and a seven-day tally of the calls it answered.
+
+### Sync between devices and the web
+
+Every install makes a sync key on first run, and the courses it saves are kept on the server under that key. To use
+the same courses somewhere else, open **Settings → Sync this device**, copy the link, and open it on the other device
+— the same page at `https://sage.innotel.tech` works like the phone, and a device that opens the link adopts that
+key. A new key starts an empty workspace; the old one is left untouched on the server.
 
 ## Privacy
 
@@ -292,13 +300,12 @@ The key lives in `.env`, gitignored and never served — static files come only 
 refused. Audio and frames leave the device only to reach the configured model provider. Transcripts and memory
 live in the device's `localStorage`. A workspace can also be kept on the server so the phone and the
 browser agree: one JSON document per identity under `SAGE_DATA_DIR` (default `data/workspaces`), keyed to
-a signed-in panel session or to the access code, written whole and renamed into place, and removed with
-`DELETE /api/workspace`. Nothing is stored there unless the app is given a code or a panel session. If you
-expose the app publicly, set `ACCESS_CODE` so only you can spend your credits.
+the sync key the app made, written whole and renamed into place, and removed with `DELETE /api/workspace`.
+Nothing is stored there for an app that asks for nothing, and no instance-wide code is involved.
 
 ## Subscriptions (SaaS)
 
-Setting `STRIPE_SECRET_KEY` turns the instance from *one access code* into *one account per subscriber*.
+Setting `STRIPE_SECRET_KEY` turns the instance from *free, one workspace per app* into *one account per subscriber*.
 `/account` serves sign-up, sign-in, plan selection and the Stripe billing portal; every other `/api` route
 needs a live subscription, and answers are counted against the plan's monthly cap. Without the key nothing
 changes — the self-hosted path above is untouched.

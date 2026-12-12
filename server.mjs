@@ -11,7 +11,6 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { handleRequest } from './src/app.mjs';
 import { handleAdmin } from './src/admin.mjs';
-import { loadSettings, accessRequired, accessAccepted } from './src/settings.mjs';
 import { loadUsage, recordRequest } from './src/usage.mjs';
 import { loadAccounts } from './src/accounts.mjs';
 import { createSaaS } from './src/billing.mjs';
@@ -21,13 +20,10 @@ import { createSaaS } from './src/billing.mjs';
 // which is also what an instance without a Stripe key does for the rest of its life.
 let saas = { enabled: false, handle: async () => null, countAnswer: async () => null, authorise: () => undefined };
 
-// The operator panel can replace the access code without a restart, so the
-// shared handler asks this store instead of reading the environment itself.
+// A SaaS instance gates per subscriber, not per instance. The shared handler
+// takes no other gate: the app makes its own sync key and carries its own model
+// key, so a self-hosted instance needs no code in front of it.
 const runtimeSettings = {
-  accessRequired,
-  accessAccepted,
-  // A SaaS instance gates per subscriber, not per instance; this tells the shared
-  // handler the subscription check has already answered.
   authorise: (request, cfg) => saas.authorise(request, cfg),
 };
 
@@ -137,8 +133,8 @@ function applyCors(req, res) {
   if (!origin || !NATIVE_ORIGINS.has(origin)) return;
   res.setHeader('access-control-allow-origin', origin);
   res.setHeader('vary', 'origin');
-  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
-  res.setHeader('access-control-allow-headers', 'content-type, x-access-code, x-ai-key, x-ai-base, x-ai-model');
+  res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('access-control-allow-headers', 'content-type, x-sage-sync, x-ai-key, x-ai-base, x-ai-model');
   res.setHeader('access-control-max-age', '600');
 }
 const saasPath = (pathname) => pathname === '/account' || pathname === '/account/';
@@ -211,14 +207,9 @@ async function handler(req, res) {
   await sendStatic(req, res, url.pathname);
 }
 
-// The panel's settings file decides the access code, so it is read before the
-// first request: a fresh instance follows ACCESS_CODE, an edited one follows
-// what the operator saved.
-const settingsState = await loadSettings();
 await loadUsage();
 await loadAccounts();
 saas = createSaaS(process.env);
-if (settingsState.error) console.error('Settings file unreadable:', settingsState.error);
 
 const port = Number(process.env.PORT) || 8787;
 
@@ -246,7 +237,7 @@ server.listen(port, '0.0.0.0', () => {
   }
   console.log(`  model:   ${process.env.AI_CHAT_MODEL || 'gpt-4o-mini'} via ${process.env.AI_BASE_URL || 'https://gateway.innotel.us/v1'}`);
   console.log(`  key:     ${configured ? 'configured' : 'MISSING — set OPENAI_API_KEY or enter a gateway key in the app'}`);
-  console.log(`  access:  ${saas.enabled ? 'subscriptions (Stripe)' : accessRequired(process.env.ACCESS_CODE) ? 'code required (panel or ACCESS_CODE)' : 'open'}`);
+  console.log(`  access:  ${saas.enabled ? 'subscriptions (Stripe)' : 'open (each app makes its own sync key)'}`);
   if (saas.enabled) {
     console.log(`  billing: ${process.env.STRIPE_WEBHOOK_SECRET ? 'webhook configured' : 'MISSING STRIPE_WEBHOOK_SECRET'}`);
     console.log(`  account: ${scheme}://localhost:${port}/account`);

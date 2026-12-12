@@ -20,12 +20,15 @@ function equal(actual, expected, message) {
 }
 
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sage-share-'));
-const env = { ACCESS_CODE: 'class-code', SAGE_DATA_DIR: dir };
-const runtime = { accessRequired: () => false, accessAccepted: () => false };
+// Identity is the key the app makes for itself. There is no access code any more.
+const SYNC = 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz';
+const OTHER = 'another-device-key-0123456789abcdefghijklmnopqrstuvwxyz';
+const env = { SAGE_DATA_DIR: dir };
+const runtime = {};
 
-const post = (body, { code = 'class-code', origin = 'http://localhost', method = 'POST', target = '/api/share' } = {}) => {
+const post = (body, { key = SYNC, origin = 'http://localhost', method = 'POST', target = '/api/share' } = {}) => {
   const headers = { 'content-type': 'application/json' };
-  if (code) headers['x-access-code'] = code;
+  if (key) headers['x-sage-sync'] = key;
   if (origin) headers.origin = origin;
   return handleRequest(
     new Request(`http://localhost${target}`, { method, headers, body: method === 'POST' ? JSON.stringify(body) : undefined }),
@@ -49,8 +52,21 @@ const course = {
 };
 
 /* ── the gate ──────────────────────────────────────────────── */
-let res = await post(course, { code: '' });
+let res = await post(course, { key: '' });
 equal(res.status, 401, 'sharing needs an identity');
+equal((await res.json()).error, 'no_sync_key', 'and it names the missing app key');
+res = await post(course, { key: OTHER });
+equal(res.status, 200, 'another device key can share too');
+res = await handleRequest(
+  new Request('http://localhost/api/share', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-access-code': SYNC, origin: 'http://localhost' },
+    body: JSON.stringify(course),
+  }),
+  env,
+  runtime
+);
+equal(res.status, 401, 'the old access-code header is no longer an identity');
 res = await post(course, { origin: 'https://evil.example' });
 equal(res.status, 403, 'a share from another origin is refused');
 res = await post({ docs: [], notes: [] });
@@ -125,7 +141,13 @@ equal(isLiveShare(stale), false, 'and the rule says why');
 equal(isLiveShare({ ...stale, expiresAt: new Date(Date.now() + 1000).toISOString() }), true, 'a live one is live');
 
 res = await handleRequest(
-  new Request(`http://localhost/api/share/${created.token}`, { method: 'DELETE', headers: { 'x-access-code': 'class-code' } }),
+  new Request(`http://localhost/api/share/${created.token}`, { method: 'DELETE', headers: { 'x-sage-sync': OTHER } }),
+  env,
+  runtime
+);
+equal(res.status, 404, 'another device key cannot revoke a link it did not make');
+res = await handleRequest(
+  new Request(`http://localhost/api/share/${created.token}`, { method: 'DELETE', headers: { 'x-sage-sync': SYNC } }),
   env,
   runtime
 );

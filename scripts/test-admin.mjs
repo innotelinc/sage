@@ -1,12 +1,12 @@
 /**
  * End-to-end proof of the operator panel against a stub Authentik: sign-in,
- * session, access-code write, enforcement, CSRF and origin refusal, and the
- * non-operator rejection. Throwaway harness, not shipped.
+ * session, CSRF and origin refusal, and the non-operator rejection. The panel no
+ * longer owns an access code: the app's own sync key is the identity. Throwaway
+ * harness, not shipped.
  */
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -16,6 +16,9 @@ const SECRET = 'test-secret-0123456789';
 const ISSUER = `http://127.0.0.1:${SSO_PORT}`;
 const ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 const ADMIN_EMAIL = 'operator@innotel.us';
+// The key the app makes for itself. There is no access code any more.
+const SYNC_KEY = 'panel-test-key-0123456789abcdefghijklmnopqrstuvwxyz';
+const OTHER_KEY = 'other-device-key-0123456789abcdefghijklmnopqrstuvwxyz';
 
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 let issuedNonce = '';
@@ -86,7 +89,6 @@ const app = spawn(process.execPath, ['server.mjs'], {
     CERULEAN_CLIENT_SECRET: 'stub-secret',
     SAGE_ADMIN_EMAILS: ADMIN_EMAIL,
     SAGE_PUBLIC_URL: ORIGIN,
-    ACCESS_CODE: 'from-environment',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -221,12 +223,13 @@ try {
   });
   check('a tampered session cookie is refused', tampered.status === 302);
 
-  // 4. The panel renders for the operator.
+  // 4. The panel renders for the operator, and no longer owns an access code.
   const panel = await fetch(`${ORIGIN}/admin`, { headers: { cookie: cookieHeader(afterSignIn.jar) } });
   const panelHtml = await panel.text();
   const csrf = (panelHtml.match(/name="csrf" value="([^"]+)"/) || [])[1] || '';
-  check('panel renders with the access-code form', panel.status === 200 && panelHtml.includes('Access code'), `length=${panelHtml.length}`);
-  check('panel shows the inherited code as required', panelHtml.includes('code required') && panelHtml.includes('inherited from ACCESS_CODE'));
+  check('panel renders for the operator', panel.status === 200 && panelHtml.includes('Sync and devices'), `length=${panelHtml.length}`);
+  check('panel has no access-code form', !panelHtml.includes('Access code') && !panelHtml.includes('/admin/access-code'));
+  check('panel no longer says a code is required', !panelHtml.includes('code required'));
   check('panel carries a CSRF token', Boolean(csrf));
 
   // 5. Non-operator identity is rejected.
@@ -240,86 +243,65 @@ try {
   });
   check('a signed-in stranger is not an operator', outsider.status === 403, `status=${outsider.status}`);
 
-  // 6. Before the panel writes anything, the environment code is enforced.
-  const locked = await fetch(`${ORIGIN}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"mode":"note","text":"hi"}' });
-  check('API is closed without a code', locked.status === 401, `status=${locked.status}`);
-  const unlocked = await fetch(`${ORIGIN}/api/chat`, {
+  // 6. The API is open: access is the app's own key, not a server code.
+  const health = await (await fetch(`${ORIGIN}/api/health`)).json();
+  check('health names the app key as the identity', health.sync === 'app-key', JSON.stringify(health.sync));
+  check('health no longer reports a code requirement', !('authRequired' in health));
+  const chatOpen = await fetch(`${ORIGIN}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{"mode":"note","text":"hi"}',
+  });
+  check('the API is not gated by an access code', chatOpen.status !== 401, `status=${chatOpen.status}`);
+  const oldHeader = await fetch(`${ORIGIN}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-access-code': 'from-environment' },
     body: '{"mode":"note","text":"hi"}',
   });
-  check('the environment code still opens the API', unlocked.status !== 401, `status=${unlocked.status}`);
+  check('an old access-code header changes nothing', oldHeader.status !== 401, `status=${oldHeader.status}`);
 
-  // 7. CSRF and origin guards.
-  const noCsrf = await fetch(`${ORIGIN}/admin/access-code`, {
+  // The workspace and the live session are the routes that need an identity.
+  const workspaceNoKey = await fetch(`${ORIGIN}/api/workspace`);
+  const workspaceBody = await workspaceNoKey.json();
+  check(
+    'the workspace asks for the app key',
+    workspaceNoKey.status === 401 && workspaceBody.error === 'no_sync_key',
+    `${workspaceNoKey.status} ${workspaceBody.error}`,
+  );
+  const workspaceOld = await fetch(`${ORIGIN}/api/workspace`, { headers: { 'x-access-code': 'from-environment' } });
+  check('the old header does not open the workspace', workspaceOld.status === 401, `status=${workspaceOld.status}`);
+  const workspaceKey = await fetch(`${ORIGIN}/api/workspace`, { headers: { 'x-sage-sync': SYNC_KEY } });
+  check('a device key is accepted for the workspace', workspaceKey.status === 200, `status=${workspaceKey.status}`);
+  const workspaceOther = await fetch(`${ORIGIN}/api/workspace`, { headers: { 'x-sage-sync': OTHER_KEY } });
+  const otherBody = await workspaceOther.json();
+  check(
+    'another key has its own empty workspace',
+    workspaceOther.status === 200 && otherBody.workspace === null,
+    `status=${workspaceOther.status}`,
+  );
+
+  // 7. CSRF and origin guards still protect the panel's own writes.
+  const noCsrf = await fetch(`${ORIGIN}/admin/logout`, {
     method: 'POST',
+    redirect: 'manual',
     headers: { cookie: cookieHeader(afterSignIn.jar), 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ code: 'panel-code-1' }).toString(),
+    body: '',
   });
   check('a write without a CSRF token is refused', noCsrf.status === 403, `status=${noCsrf.status}`);
-  const foreign = await fetch(`${ORIGIN}/admin/access-code`, {
+  const foreign = await fetch(`${ORIGIN}/admin/logout`, {
     method: 'POST',
+    redirect: 'manual',
     headers: { cookie: cookieHeader(afterSignIn.jar), origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf, code: 'panel-code-1' }).toString(),
+    body: new URLSearchParams({ csrf }).toString(),
   });
   check('a cross-origin write is refused', foreign.status === 403, `status=${foreign.status}`);
 
-  // 8. A short code is rejected with a reason, not silently stored.
-  const shortCode = await fetch(`${ORIGIN}/admin/access-code`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { cookie: cookieHeader(afterSignIn.jar), origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf, code: 'abc' }).toString(),
-  });
-  check('a too-short code is refused with a reason', shortCode.status === 302 && String(shortCode.headers.get('location')).includes('error='), String(shortCode.headers.get('location')));
-
-  // 9. Setting a code from the panel takes effect immediately.
-  const saved = await fetch(`${ORIGIN}/admin/access-code`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { cookie: cookieHeader(afterSignIn.jar), origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf, code: 'panel-code-1' }).toString(),
-  });
-  check('panel stores a new code', saved.status === 302 && saved.headers.get('location') === '/admin?ok=code', String(saved.headers.get('location')));
-  const oldCode = await fetch(`${ORIGIN}/api/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-access-code': 'from-environment' },
-    body: '{"mode":"note","text":"hi"}',
-  });
-  check('the old environment code stops working', oldCode.status === 401, `status=${oldCode.status}`);
-  const newCode = await fetch(`${ORIGIN}/api/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-access-code': 'panel-code-1' },
-    body: '{"mode":"note","text":"hi"}',
-  });
-  check('the panel code opens the API', newCode.status !== 401, `status=${newCode.status}`);
-
-  // 10. The status endpoint agrees, and never returns the code.
+  // 8. The status endpoint describes the panel, not a code.
   const status = await fetch(`${ORIGIN}/admin/status`, { headers: { cookie: cookieHeader(afterSignIn.jar) } });
   const statusJson = await status.json();
-  check('status reports the panel as the source', statusJson.settings?.source === 'panel' && statusJson.authRequired === true, JSON.stringify(statusJson.settings?.source));
-  check('status never echoes the code', !JSON.stringify(statusJson).includes('panel-code-1'));
-  const settingsPath = path.join(dataDir, 'settings.json');
-  const settingsInfo = statSync(settingsPath);
-  check(
-    'the settings file exists and is not world-readable',
-    settingsInfo.isFile() && (process.platform === 'win32' || (settingsInfo.mode & 0o777) === 0o600),
-    `mode=${(settingsInfo.mode & 0o777).toString(8)}`,
-  );
-  check('the settings file holds a digest, not the code', !readFileSync(settingsPath, 'utf8').includes('panel-code-1'));
-
-  // 11. Clearing the code reopens the instance even with ACCESS_CODE set.
-  const cleared = await fetch(`${ORIGIN}/admin/access-code/clear`, {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { cookie: cookieHeader(afterSignIn.jar), origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ csrf }).toString(),
-  });
-  check('panel clears the code', cleared.status === 302 && cleared.headers.get('location') === '/admin?ok=cleared');
-  const openNow = await fetch(`${ORIGIN}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"mode":"note","text":"hi"}' });
-  check('the instance is open again after clearing', openNow.status !== 401, `status=${openNow.status}`);
-  const health = await (await fetch(`${ORIGIN}/api/health`)).json();
-  check('health reports no code required', health.authRequired === false);
+  check('status answers for the operator', status.status === 200 && statusJson.ok === true, `status=${status.status}`);
+  check('status carries no access code', !('authRequired' in statusJson) && !statusJson.settings?.accessCode);
+  check('status never names a code source', !JSON.stringify(statusJson).includes('ACCESS_CODE'));
 
   // 12. Signing out drops the session.
   const logout = await fetch(`${ORIGIN}/admin/logout`, {

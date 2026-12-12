@@ -23,7 +23,7 @@ Everything below is either done in this repo or a copy-paste for the dashboard.
 | Account page | `public/account.html` at `/account` | Sign up, sign in, pick a plan, manage billing |
 
 If `STRIPE_SECRET_KEY` is unset, the instance behaves exactly as the self-hosted
-build did: access code, no accounts. Nothing else changes.
+build did: free, no accounts, and no code to type in. Nothing else changes.
 
 ---
 

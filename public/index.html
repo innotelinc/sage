@@ -668,7 +668,7 @@
             </div>
             <button type="button" class="btn ghost small" id="btnBilling" disabled aria-disabled="true" title="Stripe is not linked yet">Connect billing</button>
           </div>
-          <p class="mini muted">Gateway keys, sessions and the access code stay in <button type="button" class="link-btn" id="btnPlumbing">Settings</button> — plumbing, not profile.</p>
+          <p class="mini muted">Gateway keys, sessions and your sync link stay in <button type="button" class="link-btn" id="btnPlumbing">Settings</button> — plumbing, not profile.</p>
         </section>
 
         <footer class="sheet-foot">
@@ -785,14 +785,26 @@
         </fieldset>
 
         <fieldset class="admin-block">
-          <legend>Access</legend>
-          <label>Access code <input id="setAccess" type="password" placeholder="usually empty" />
-            <span class="mini muted">
-              Server-wide password, not a key. Only needed when the Sage server itself was started with
-              <code>ACCESS_CODE</code>; it is sent as <code>x-access-code</code> on every request. Your gateway key and your
-              Magnate claim code are different things and do not belong here.
-            </span>
+          <legend>Sync this device</legend>
+          <p class="mini muted">
+            Sage is free and has no access code. The link below is the key to your courses: open it on another
+            device, or on the web at <code>sage.innotel.tech</code>, and the same courses are there.
+          </p>
+          <label>Your sync link
+            <input id="syncLink" type="text" readonly autocomplete="off" spellcheck="false"
+                   aria-label="Your sync link" />
           </label>
+          <div class="dialog-actions">
+            <button type="button" class="btn ghost small" id="btnSyncCopy">Copy link</button>
+          </div>
+          <label>Another device's link
+            <input id="syncJoinInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                   placeholder="https://sage.innotel.tech/#sync=… or the key" />
+          </label>
+          <div class="dialog-actions">
+            <button type="button" class="btn ghost small" id="btnSyncJoin">Join</button>
+            <button type="button" class="btn ghost small" id="btnSyncNew">New key</button>
+          </div>
         </fieldset>
         <div class="dialog-actions">
           <button type="button" class="btn ghost" id="btnTestConn">Test</button>
@@ -876,7 +888,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=5.1.7"></script>
+    <script type="module" src="/app.js?v=5.1.8"></script>
     <script type="module" src="/shell.js?v=5.1.1"></script>
     <script type="module" src="/profile.js?v=3.3.0"></script>
   </body>

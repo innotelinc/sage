@@ -42,7 +42,6 @@ export function resolveConfig(env = {}) {
     sttBaseUrl: String(env.STT_BASE_URL || env.AI_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, ''),
     sttKey: env.STT_API_KEY || '',
     sttModel: env.STT_MODEL || env.AI_TRANSCRIBE_MODEL || 'whisper-1',
-    accessCode: env.ACCESS_CODE || '',
     // Where a bought session key is claimed from. Magnate mints the OmniRoute
     // key and hands back a token; this server trades the token for it.
     magnateUrl: String(env.MAGNATE_URL || 'https://magnate.innotel.us').replace(/\/+$/, ''),
@@ -117,21 +116,12 @@ function isDataImage(value) {
   return typeof value === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,/.test(value) && value.length < 6_000_000;
 }
 
-// Without the panel the environment decides, exactly as before; the Node server
-// injects a store instead so the code can be replaced while it runs.
-const environmentOnly = {
-  accessRequired: (envCode) => Boolean(envCode),
-  accessAccepted: (candidate, envCode) => Boolean(envCode) && String(candidate || '') === envCode,
-};
-
-function authorised(request, cfg, runtime) {
-  // A SaaS instance answers this itself: the subscription gate has already
-  // decided, and an access code is a self-hosted idea.
-  if (typeof runtime.authorise === 'function' && runtime.authorise(request, cfg) === true) return true;
-  if (!runtime.accessRequired(cfg.accessCode)) return true;
-  const provided = request.headers.get('x-access-code') || '';
-  return provided && runtime.accessAccepted(provided, cfg.accessCode);
-}
+/*
+ * There is no instance-wide gate here any more. A subscription instance decides
+ * who may answer before this handler is reached, and a self-hosted instance
+ * needs no code: the app carries its own model key, and the workspace, live
+ * session and share routes take their identity from the sync key the app made.
+ */
 
 /** The address a request came from, as far as the proxy chain in front knows. */
 function clientIp(request) {
@@ -160,9 +150,9 @@ const BROADCAST_PROMPT =
   'Frame captured from the screen while the user was in another app. Note only what matters academically; mark exam hints with EXAM:';
 
 /**
- * A frame from the iOS broadcast extension. It cannot present the access code, so
- * the session the app opened is the credential; the reply is stored for the app to
- * collect rather than returned, because nobody is looking at this response.
+ * A frame from the iOS broadcast extension. The session the app opened is the
+ * credential; the reply is stored for the app to collect rather than returned,
+ * because nobody is looking at this response.
  */
 async function handleBroadcastFrame(request, cfg) {
   const body = await request.json().catch(() => null);
@@ -636,7 +626,7 @@ async function handleClaim(request, cfg) {
   });
 }
 
-export async function handleRequest(request, env = {}, runtime = environmentOnly) {
+export async function handleRequest(request, env = {}, runtime = {}) {
   const url = new URL(request.url);
   let cfg = resolveConfig(env);
 
@@ -664,7 +654,9 @@ export async function handleRequest(request, env = {}, runtime = environmentOnly
       chatModel: cfg.chatModel,
       visionModel: cfg.visionModel,
       transcribeModel: cfg.transcribeModel,
-      authRequired: Boolean(runtime.accessRequired(cfg.accessCode)),
+      // One copy per app: the key is made on the device, and the server never
+      // holds an instance-wide code for anyone to type in.
+      sync: 'app-key',
       modes: Object.keys(MODES),
     });
   }
@@ -675,16 +667,16 @@ export async function handleRequest(request, env = {}, runtime = environmentOnly
     return json({ plans: publicPlans() });
   }
 
-  // A broadcast extension has nowhere to keep the access code and no shared
-  // container in which to read the page's, so its frames are accepted on the
-  // strength of a session the app opened with that code.
+  // A broadcast extension has no page to read and no container the app's own
+  // storage reaches, so its frames are accepted on the strength of a session the
+  // app opened first.
   if (url.pathname === '/api/broadcast/frame' && request.method === 'POST') {
     return handleBroadcastFrame(request, cfg);
   }
 
-  // What the extension is allowed to send. It carries no access code, so this is
-  // answered on the strength of the open session like its frames are: the app said
-  // "sound only" when it opened the session, and this is how the extension hears it.
+  // What the extension is allowed to send. This is answered on the strength of the
+  // open session like its frames are: the app said "sound only" when it opened the
+  // session, and this is how the extension hears it.
   if (url.pathname === '/api/broadcast/mode' && request.method === 'GET') {
     const target = String(url.searchParams.get('device') || '').trim().slice(0, 64);
     if (!target) return json({ error: 'no_device', message: 'A device identifier is required.' }, 400);
@@ -703,8 +695,8 @@ export async function handleRequest(request, env = {}, runtime = environmentOnly
     });
   }
 
-  // The workspace is decided per identity, not per access code alone, so it is
-  // answered before the access-code gate: handleWorkspace does its own check.
+  // The workspace is decided per identity — the panel session or the app's sync
+  // key — so handleWorkspace does its own check.
   if (url.pathname === '/api/workspace') {
     return handleWorkspace(request, url, env);
   }
@@ -721,14 +713,10 @@ export async function handleRequest(request, env = {}, runtime = environmentOnly
     return handleShare(request, url, env);
   }
 
-  // The catalog is a price list, not a secret: it is answered before the
-  // access-code gate so a locked instance can still say what a session costs.
+  // The catalog is a price list, not a secret: it is answered before anything
+  // else so the app can say what a session costs.
   if (url.pathname === '/api/store' && request.method === 'GET') {
     return handleStore(request, url, cfg, json);
-  }
-
-  if (!authorised(request, cfg, runtime)) {
-    return json({ error: 'unauthorised', message: 'Wrong or missing access code.' }, 401);
   }
 
   const client = withClientCredentials(request, env, cfg);

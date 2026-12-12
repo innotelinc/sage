@@ -15,7 +15,7 @@
  *      counted against the plan.
  *
  * Nothing here runs unless `STRIPE_SECRET_KEY` is set: without it the instance
- * behaves exactly as the self-hosted build does, guarded by an access code.
+ * behaves exactly as the self-hosted build does, which needs no code.
  */
 import { PLANS, planBySlug, priceIdFor, entitlementFor, publicPlans } from './plans.mjs';
 import {
@@ -522,7 +522,7 @@ export function createSaaS(env = {}) {
     return recordAnswer(account.id);
   }
 
-  /** The app handler asks this instead of the access code on a SaaS instance. */
+  /** The app handler asks this before answering on a SaaS instance. */
   function authorise() {
     // The gate above already decided; reaching the handler means it said yes.
     return enabled ? true : undefined;

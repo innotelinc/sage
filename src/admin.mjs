@@ -1,13 +1,16 @@
 /**
- * The operator panel: one page, behind Cerulean SSO, that owns the things you
- * would otherwise edit `.env` and restart a container to change.
+ * The operator panel: one page, behind Cerulean SSO, that says what the instance
+ * is doing and who it spends gateway credits for.
  *
- * Right now that is the access code — the only thing standing between a public
- * host and your gateway credits — plus the state of the instance around it.
- * Nothing here is reachable without a Cerulean sign-in whose email is listed in
- * `SAGE_ADMIN_EMAILS`, and every write is same-origin and CSRF-checked.
+ * There is no code to set. The app is free and needs no key to be used: each
+ * install makes its own sync key, and the courses it saves live on this server
+ * under that key. The panel shows the counts and the sync story and nothing that
+ * would let it read a course. Nothing here is reachable without a Cerulean
+ * sign-in whose email is listed in `SAGE_ADMIN_EMAILS`, and every write is
+ * same-origin and CSRF-checked.
  */
-import { setAccessCode, clearAccessCode, settingsStatus, accessRequired } from './settings.mjs';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { usageSummary } from './usage.mjs';
 import {
   oidcConfig,
@@ -110,19 +113,23 @@ function setupPage(missing, detail = '') {
   );
 }
 
-function statusPill(required) {
-  return required
-    ? '<span class="pill on">code required</span>'
-    : '<span class="pill off">open instance</span>';
+/**
+ * What the panel can say about sync without reading a course: where the files
+ * are and how many sync keys have one. A missing folder is zero, not an error.
+ */
+async function syncSummary(env) {
+  const base = String(env.SAGE_DATA_DIR || '').trim() || join(process.cwd(), 'data');
+  const dir = join(base, 'workspaces');
+  let workspaces = 0;
+  try {
+    workspaces = (await readdir(dir)).filter((name) => name.endsWith('.json')).length;
+  } catch {
+    workspaces = 0;
+  }
+  return { dir, workspaces };
 }
 
-function panelPage({ identity, status, notice, error, csrf, models, usage }) {
-  const source =
-    status.source === 'panel'
-      ? 'set in this panel'
-      : status.source === 'environment'
-        ? 'inherited from ACCESS_CODE'
-        : 'no code, anyone who finds the URL can spend your credits';
+function panelPage({ identity, notice, error, csrf, models, usage, sync }) {
   return page(
     'Operator',
     `<div class="spread">
@@ -141,33 +148,17 @@ function panelPage({ identity, status, notice, error, csrf, models, usage }) {
 
      <div class="card">
        <div class="spread">
-         <h2>Access code</h2>
-         ${statusPill(status.required)}
+         <h2>Sync and devices</h2>
+         <span class="pill on">no code needed</span>
        </div>
-       <p class="mini">${escapeHtml(source)}${
-         status.updatedAt ? ` · updated ${escapeHtml(status.updatedAt)}${status.updatedBy ? ` by ${escapeHtml(status.updatedBy)}` : ''}` : ''
-       }</p>
-       <form method="post" action="/admin/access-code" class="mt">
-         <input type="hidden" name="csrf" value="${escapeHtml(csrf)}" />
-         <label for="code">${status.required ? 'Replace the current code' : 'Set a code'}</label>
-         <input id="code" name="code" type="password" minlength="6" maxlength="200" required
-                autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="at least 6 characters" />
-         <div class="row mt">
-           <button class="primary" type="submit">Save code</button>
-           ${status.required ? '<span class="mini">Every device already signed in has to enter the new code once.</span>' : ''}
-         </div>
-       </form>
-       ${
-         status.required
-           ? `<form method="post" action="/admin/access-code/clear" class="mt">
-                <input type="hidden" name="csrf" value="${escapeHtml(csrf)}" />
-                <button class="danger" type="submit">Remove the code</button>
-                <span class="mini">Leaves the instance open to anyone with the URL.</span>
-              </form>`
-           : ''
-       }
-       <p class="note">The code is stored as a salted digest in <code>${escapeHtml(status.file)}</code>, never in plain text,
-       and it beats <code>ACCESS_CODE</code> from the environment once set here.</p>
+       <p class="mini">The app is free and asks for no code. Each install makes its own sync key the first time it
+         runs, and the courses it saves are kept on this server under that key: <strong>${escapeHtml(String(sync.workspaces))}</strong>
+         workspace${sync.workspaces === 1 ? '' : 's'} in <code>${escapeHtml(sync.dir)}</code>.</p>
+       <p class="mini">To use the same courses on another device, open <strong>Settings → Sync this device</strong> on a
+         device that has them, copy its link, and open that link on the other one. The browser at this address works the
+         same way as the phone.</p>
+       <p class="note">A sync key belongs to the app, not to this panel: nothing here can read or change a course. The
+         only thing the panel owns is the usage counting below.</p>
      </div>
 
      <div class="card">
@@ -183,7 +174,7 @@ function panelPage({ identity, status, notice, error, csrf, models, usage }) {
          vision <code>${escapeHtml(models.visionModel)}</code> ·
          transcription <code>${escapeHtml(models.transcribeModel)}</code></p>
        <p class="mini">Model choice is automatic: the best model the key in use can call, per task.</p>
-       <p class="mini">Panel settings file <code>${escapeHtml(status.file)}</code> · written ${status.source === 'panel' ? 'by the panel' : 'not yet'}.</p>
+       <p class="mini">Course storage <code>${escapeHtml(sync.dir)}</code> · one file per sync key, written by the app.</p>
      </div>`
   );
 }
@@ -344,37 +335,16 @@ export async function handleAdmin(request, env = {}) {
     if (url.pathname === '/admin/logout') {
       return redirect('/', [dropCookie(SESSION_COOKIE, { secure })]);
     }
-
-    if (url.pathname === '/admin/access-code') {
-      try {
-        await setAccessCode(body.get('code') || '', session.email);
-        return redirect('/admin?ok=code');
-      } catch (error) {
-        return redirect(`/admin?error=${encodeURIComponent(error.message)}`);
-      }
-    }
-
-    if (url.pathname === '/admin/access-code/clear') {
-      await clearAccessCode(session.email);
-      return redirect('/admin?ok=cleared');
-    }
   }
 
-  const status = settingsStatus(env.ACCESS_CODE);
-  const notice =
-    url.searchParams.get('ok') === 'code'
-      ? 'Access code saved. Devices will be asked for it on their next request.'
-      : url.searchParams.get('ok') === 'cleared'
-        ? 'Access code removed — the instance is open again.'
-        : '';
   const error = url.searchParams.get('error') || '';
+  const sync = await syncSummary(env);
 
   if (url.pathname === '/admin/status') {
     return jsonResponse({
       ok: true,
       identity: { email: session.email, sub: session.sub },
-      settings: status,
-      authRequired: accessRequired(env.ACCESS_CODE),
+      sync,
       models: modelsSummary(env),
       usage: usageSummary(7),
     });
@@ -383,12 +353,12 @@ export async function handleAdmin(request, env = {}) {
   return htmlResponse(
     panelPage({
       identity: session,
-      status,
-      notice,
+      notice: '',
       error,
       csrf: session.csrf,
       models: modelsSummary(env),
       usage: usageSummary(7),
+      sync,
     }),
   );
 }

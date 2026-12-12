@@ -18,6 +18,21 @@ $('code').onclick = () => {
   history.replaceState(null, '', '?code=' + code);
 };
 
+/** The sync key this device already made in the app. The relay page is opened from
+    the app, so the key is in the same storage; it can also arrive as ?sync=. */
+function syncKey() {
+  const fromUrl = (params.get('sync') || '').match(/[A-Za-z0-9_-]{43}/);
+  if (fromUrl) return fromUrl[0];
+  try {
+    const saved = JSON.parse(localStorage.getItem('sage.course-agent.v1') || '{}');
+    const key = String(saved?.settings?.syncKey || '');
+    if (/^[A-Za-z0-9_-]{43}$/.test(key)) return key;
+  } catch {
+    /* no saved key on this browser */
+  }
+  return '';
+}
+
 let stream = null;
 let timer = null;
 let frames = 0;
@@ -43,8 +58,8 @@ async function sendFrame() {
   inFlight = true;
   try {
     const headers = { 'content-type': 'application/json' };
-    const access = params.get('access') || localStorage.getItem('sage.access') || '';
-    if (access) headers['x-access-code'] = access;
+    const key = syncKey();
+    if (key) headers['x-sage-sync'] = key;
     const res = await fetch('/api/relay/' + code + '/frame', {
       method: 'POST',
       headers,

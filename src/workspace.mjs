@@ -3,11 +3,11 @@
  *
  * Until 2.5 a workspace lived only in the device's localStorage, so carrying a
  * course between the phone and the browser meant exporting a study pack. This
- * keeps one copy per operator identity instead: sign in to the panel and the
- * Cerulean session decides whose workspace it is, or — with no panel session —
- * the instance's access code does, since that is already the secret that guards
- * the API. Without either, sync is refused rather than dropping every caller
- * into one shared bucket.
+ * keeps one copy per identity instead: sign in to the panel and the Cerulean
+ * session decides whose workspace it is, or — with no panel session — the sync
+ * key the app made does. Every install makes one, and two devices that hold the
+ * same key share one workspace. No instance-wide code is involved: the app is
+ * used without one.
  *
  * Files, not a database: one JSON document per identity, written whole and
  * renamed into place so a half-written save can never be read back. The
@@ -33,8 +33,9 @@ async function digest(value) {
 
 /**
  * Who is asking. A panel session wins because it names a person; otherwise the
- * access code identifies the instance, which is the right unit when one operator
- * runs both the phone and the browser.
+ * sync key the app made is the identity. The key is the app's own, never the
+ * instance's: one operator can run several phones and browsers and give each a
+ * key of its own, or hand the same key to two devices to share one workspace.
  */
 async function identityFor(request, env = {}) {
   const secret = String(env.SAGE_ADMIN_SECRET || '').trim();
@@ -45,10 +46,9 @@ async function identityFor(request, env = {}) {
       return { key: await digest(`sub:${session.sub}`), label: session.email || 'signed-in operator' };
     }
   }
-  const code = String(request.headers.get('x-access-code') || '').trim();
-  const expected = String(env.ACCESS_CODE || '').trim();
-  if (code && expected && code === expected) {
-    return { key: await digest(`code:${code}`), label: 'access code' };
+  const sync = String(request.headers.get('x-sage-sync') || '').trim();
+  if (sync && sync.length <= 200) {
+    return { key: await digest(`sync:${sync}`), label: 'this app' };
   }
   return null;
 }
@@ -120,7 +120,7 @@ export async function handleWorkspace(request, url, env = {}) {
   const identity = await identityFor(request, env);
   if (!identity) {
     return json(
-      { error: 'sign_in_required', message: 'Set the access code in Settings, or sign in to the panel, to keep this workspace on the server.' },
+      { error: 'no_sync_key', message: 'Open Sage in the app, which makes a sync key on first run, or open the link from another device.' },
       401,
     );
   }

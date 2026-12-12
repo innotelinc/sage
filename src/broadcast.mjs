@@ -76,7 +76,7 @@ export function closeSession(device) {
   return describe(device);
 }
 
-/** Only a device whose session was opened with the access code may post frames. */
+/** Only a device whose session the app opened may post frames. */
 export function accepts(device) {
   const session = device ? SESSIONS.get(device) : null;
   if (!session || !session.open) return false;

@@ -139,7 +139,9 @@ const defaultState = () => ({
     autoNotes: true,
     noteIntervalSec: 20,
     snapSec: 6,
-    accessCode: '',
+    // The app's own key for this person's courses. Made on first run, carried to
+    // another device or the web with a link. There is no server access code.
+    syncKey: '',
     ttsVoice: '',
     gatewayKey: '',
     receiptEmail: '',
@@ -316,12 +318,75 @@ function persist() {
 }
 
 /* ── across devices ────────────────────────────────────────── */
-// The workspace can also live on the server, keyed to whoever is asking: a panel
-// session names a person, otherwise the access code names this instance. Either
-// way one copy follows the phone and the browser between them; with neither, it
-// stays in localStorage exactly as it did before.
+// The workspace lives on the server under a key the app makes for you. One copy
+// follows the phone and the web copy, and any other device given the same link.
+// There is no access code, no sign-in and nothing an operator has to set.
 const SYNC_DEBOUNCE_MS = 3500;
+const SYNC_LINK_HOST = 'https://sage.innotel.tech';
 const sync = { state: 'idle', rev: '', at: '', storedBy: '', message: '', timer: null, dirty: false };
+
+/** A fresh key: 32 random bytes as base64url, 43 characters with no padding. */
+function makeSyncKey() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function validSyncKey(value) {
+  return /^[A-Za-z0-9_-]{43}$/.test(String(value || '').trim());
+}
+
+/** A device that has never made a key makes one now; an older save keeps its own. */
+function ensureSyncKey() {
+  if (!validSyncKey(state.settings.syncKey)) {
+    state.settings.syncKey = makeSyncKey();
+    persist();
+  }
+  return state.settings.syncKey;
+}
+
+/** The link another device or the web copy opens to read the same courses. A
+    phone shell has no shareable address of its own, so the web host is used. */
+function syncLink() {
+  return `${SYNC_LINK_HOST}/#sync=${ensureSyncKey()}`;
+}
+
+/** A key typed by hand, or the whole link pasted out of a message. */
+function keyFromInput(value) {
+  const text = String(value || '').trim();
+  const match = text.match(/[#?&]sync=([A-Za-z0-9_-]{43})/);
+  if (match) return match[1];
+  return validSyncKey(text) ? text : '';
+}
+
+function adoptSyncKey(key) {
+  if (!validSyncKey(key)) return false;
+  if (state.settings.syncKey === key) return true;
+  state.settings.syncKey = key;
+  persist();
+  // A different key is a different workspace, so the revision of the old one
+  // must not be presented to the server as this device's own.
+  sync.rev = '';
+  sync.at = '';
+  sync.dirty = false;
+  return true;
+}
+
+/** `#sync=<key>` is how a shared link arrives. It is taken once, then removed
+    from the address bar so a screenshot of the app does not carry the key. */
+function readSyncHash() {
+  const match = String(location.hash || '').match(/[#&]sync=([A-Za-z0-9_-]{43})/);
+  if (!match) return false;
+  const adopted = adoptSyncKey(match[1]);
+  try {
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch {
+    /* the address bar keeps it; the key is saved either way */
+  }
+  return adopted;
+}
 
 function syncAge(iso) {
   const then = Date.parse(String(iso || ''));
@@ -337,12 +402,12 @@ function syncAge(iso) {
 function renderSyncUi() {
   const label = $('syncStatus');
   if (!label) return;
-  if (sync.state === 'syncing') label.textContent = 'Syncing…';
-  else if (sync.state === 'synced') label.textContent = `In step with the server · saved ${syncAge(sync.at)}${sync.storedBy ? ` as ${sync.storedBy}` : ''}.`;
-  else if (sync.state === 'pulled') label.textContent = `Picked up a newer copy from the server · saved ${syncAge(sync.at)}.`;
-  else if (sync.state === 'local') label.textContent = 'On this device only — set the access code in Settings, or sign in to the panel, to keep this workspace on the server.';
+  if (sync.state === 'syncing') label.textContent = 'Saving to your other devices…';
+  else if (sync.state === 'synced') label.textContent = `In step with your other devices · saved ${syncAge(sync.at)}.`;
+  else if (sync.state === 'pulled') label.textContent = `Picked up newer work from another device · saved ${syncAge(sync.at)}.`;
+  else if (sync.state === 'local') label.textContent = 'On this device only — open your sync link on another device, or paste theirs in Settings, to bring the courses across.';
   else if (sync.state === 'error') label.textContent = sync.message || 'Could not reach the server; the workspace is safe on this device.';
-  else label.textContent = 'Checking the server…';
+  else label.textContent = 'Checking your other devices…';
 }
 
 function workspaceSnapshot() {
@@ -384,7 +449,7 @@ function adoptWorkspace(workspace, savedAt) {
 async function pushWorkspace(announce = false, depth = 0) {
   const snapshot = workspaceSnapshot();
   const headers = { 'content-type': 'application/json' };
-  if (state.settings.accessCode) headers['x-access-code'] = state.settings.accessCode;
+  headers['x-sage-sync'] = ensureSyncKey();
   const res = await fetch(apiUrl('/api/workspace'), {
     method: 'PUT',
     headers,
@@ -439,23 +504,22 @@ function isPristine() {
   return !(session.notes || []).length && !(session.transcript || []).length;
 }
 
-async function syncWorkspace({ announce = false } = {}) {
+async function syncWorkspace({ announce = false, preferRemote = false } = {}) {
   clearTimeout(sync.timer);
   sync.timer = null;
-  // A code entered in Settings is a new identity for the server, so a device
-  // that had given up on sync tries again rather than waiting for a reload.
-  if (sync.state === 'local' && !announce && !state.settings.accessCode) return;
+  ensureSyncKey();
   sync.state = 'syncing';
   renderSyncUi();
   try {
-    // Quiet: a device with no access code is the ordinary local-only case, and the
-    // 401 it earns is already drawn as one in the sync line. A toast on launch
-    // read as "your key is invalid" for a key that was never sent.
+    // Quiet: a device that has just joined with a link asks once and adopts the
+    // copy it finds, and that is not news worth a toast.
     const remote = await api('/api/workspace', { method: 'GET', noKey: true, quiet: true });
     sync.rev = remote.rev || '';
     sync.storedBy = remote.storedBy || '';
     const serverNewer = remote.workspace && String(remote.savedAt || '') > String(state.savedAt || '');
-    if (remote.workspace && (serverNewer || isPristine())) {
+    // A device that has just joined with a link is asking for the courses that
+    // link holds, so its copy wins even when this device saved more recently.
+    if (remote.workspace && (preferRemote || serverNewer || isPristine())) {
       adoptWorkspace(remote.workspace, remote.savedAt);
       sync.state = 'pulled';
       sync.at = remote.savedAt || '';
@@ -473,9 +537,9 @@ async function syncWorkspace({ announce = false } = {}) {
     }
     await pushWorkspace(announce);
   } catch (error) {
-    // 401 means this device has no identity the server will accept, which is the
-    // ordinary local-only case and should read as one rather than as a failure.
-    if (/sign_in_required|access code|401/i.test(String(error.message || ''))) {
+    // 401 means the server did not see a sync key, which stays local rather than
+    // reading as a failure. Any other error is reported as it happened.
+    if (/no_sync_key|sync key|401/i.test(String(error.message || ''))) {
       sync.state = 'local';
     } else {
       sync.state = 'error';
@@ -487,11 +551,8 @@ async function syncWorkspace({ announce = false } = {}) {
 
 function queueWorkspacePush() {
   sync.dirty = true;
-  if (sync.state === 'local' && !state.settings.accessCode) return;
   clearTimeout(sync.timer);
-  sync.timer = setTimeout(() => {
-    if (state.settings.accessCode || sync.rev) syncWorkspace();
-  }, SYNC_DEBOUNCE_MS);
+  sync.timer = setTimeout(() => syncWorkspace(), SYNC_DEBOUNCE_MS);
 }
 
 /* ── speaking to a screen reader, and the page's direction ───── */
@@ -603,7 +664,7 @@ function scrollFeed(el) {
 /* ── api ───────────────────────────────────────────────────── */
 async function api(path, options = {}) {
   const headers = {};
-  if (state.settings.accessCode) headers['x-access-code'] = state.settings.accessCode;
+  headers['x-sage-sync'] = ensureSyncKey();
   // A call that cannot use the key does not send it: the workspace and the health
   // check answer on the server's own identity, so launching the app never asks
   // the gateway about a key the person did not just enter.
@@ -756,9 +817,6 @@ async function checkHealth() {
     if (!ok && !setupStoreAsked) {
       setupStoreAsked = true;
       loadStore();
-    }
-    if (health.authRequired && !state.settings.accessCode) {
-      toast('This server is protected. Enter the access code in Settings.', 'error');
     }
   } catch (error) {
     $('statusDot').className = 'dot bad';
@@ -2943,7 +3001,7 @@ let currentAudio = null;
 async function speakLocal(text) {
   try {
     const headers = { 'content-type': 'application/json' };
-    if (state.settings.accessCode) headers['x-access-code'] = state.settings.accessCode;
+    headers['x-sage-sync'] = ensureSyncKey();
     const res = await fetch(apiUrl('/api/tts'), {
       method: 'POST',
       headers,
@@ -4320,8 +4378,8 @@ const store = { plans: [], slug: '', page: '', minutes: 15, iap: null, applePric
 /* Purchases are off while the Paid Applications Agreement is unsigned: StoreKit answers an
    empty product list without it, so the buy button could only ever report "no product"
    and take nobody's money. Nothing is being given away that was not already free — this
-   deployment runs with its own gateway key and /api/health reports authRequired:false — so
-   a session today costs nothing. Set this to true once the agreement is signed and the
+   deployment runs with its own gateway key and the app has no access code at all — so a
+   session today costs nothing. Set this to true once the agreement is signed and the
    products are live to bring the App Store path back. */
 const PURCHASES_ENABLED = false;
 
@@ -4768,7 +4826,8 @@ function openSettings() {
   $('setRisk').value = String(p.risk);
   $('setLanguage').value = state.language;
   $('setInterval').value = String(state.settings.noteIntervalSec);
-  $('setAccess').value = state.settings.accessCode;
+  if ($('syncLink')) $('syncLink').value = syncLink();
+  if ($('syncJoinInput')) $('syncJoinInput').value = '';
   $('setAutoNotes').checked = state.settings.autoNotes;
   $('setTts').checked = state.settings.tts;
   $('settingsStatus').textContent = health
@@ -4791,7 +4850,6 @@ function openSettings() {
 }
 
 function saveSettings() {
-  const previousCode = state.settings.accessCode;
   state.persona.name = $('setName').value.trim().slice(0, 30) || 'Sage';
   state.persona.course = $('setCourse').value.trim().slice(0, 120);
   state.persona.tone = $('setTone').value;
@@ -4800,7 +4858,6 @@ function saveSettings() {
   state.persona.risk = Number($('setRisk').value);
   state.language = $('setLanguage').value.trim().slice(0, 40);
   state.settings.noteIntervalSec = Math.max(8, Math.min(120, Number($('setInterval').value) || 20));
-  state.settings.accessCode = $('setAccess').value.trim();
   state.settings.receiptEmail = String($('setReceiptEmail')?.value || '').trim();
   state.settings.autoNotes = $('setAutoNotes').checked;
   state.settings.tts = $('setTts').checked;
@@ -4817,9 +4874,6 @@ function saveSettings() {
   updateStatus();
   renderMemory();
   toast('Saved.');
-  // A code that has just been entered or cleared changes who the server thinks is
-  // asking, so the workspace is offered to it (or given up) right away.
-  if (state.settings.accessCode !== previousCode) syncWorkspace();
 }
 
 /* ── foundation documents ──────────────────────────────────── */
@@ -5588,7 +5642,7 @@ function capturingNow() {
 
 function liveHeaders() {
   const headers = { 'content-type': 'application/json' };
-  if (state.settings.accessCode) headers['x-access-code'] = state.settings.accessCode;
+  headers['x-sage-sync'] = ensureSyncKey();
   return headers;
 }
 
@@ -6365,6 +6419,48 @@ function bind() {
   $('btnDeleteCourse').onclick = removeCourse;
   $('btnSlotAdd').onclick = addSlot;
   $('btnSyncNow').onclick = () => syncWorkspace({ announce: true });
+  if ($('btnSyncCopy')) {
+    $('btnSyncCopy').onclick = () => {
+      const link = syncLink();
+      navigator.clipboard?.writeText(link).then(
+        () => toast('Sync link copied. Open it on another device, or on the web.'),
+        () => {
+          $('syncLink')?.select();
+          toast('Copy was blocked — the link is selected, copy it by hand.', 'error');
+        }
+      );
+    };
+  }
+  if ($('btnSyncJoin')) {
+    $('btnSyncJoin').onclick = async () => {
+      const key = keyFromInput($('syncJoinInput')?.value);
+      if (!key) {
+        toast('Paste a Sage sync link, or the 43-character key from one.', 'error');
+        return;
+      }
+      adoptSyncKey(key);
+      if ($('syncLink')) $('syncLink').value = syncLink();
+      await syncWorkspace({ announce: true, preferRemote: true });
+      renderSyncUi();
+    };
+  }
+  if ($('btnSyncNew')) {
+    $('btnSyncNew').onclick = async () => {
+      if (!confirm('Make a new sync key? Devices with the old link stop sharing until you give them the new one.')) return;
+      state.settings.syncKey = makeSyncKey();
+      sync.rev = '';
+      sync.dirty = true;
+      persist();
+      if ($('syncLink')) $('syncLink').value = syncLink();
+      await syncWorkspace({ announce: true });
+      renderSyncUi();
+    };
+  }
+  // A link opened while the app is already running is taken the same way as one
+  // it started from.
+  window.addEventListener('hashchange', () => {
+    if (readSyncHash()) syncWorkspace({ announce: true });
+  });
   $('timetableList').addEventListener('click', (event) => {
     const id = event.target.dataset?.slot;
     if (!id) return;
@@ -6451,6 +6547,9 @@ hydrateFeeds();
 updateStatus();
 renderPackStatus();
 startTimetableClock();
+// A link from another device carries the key in the address; take it before the
+// first sync, so the courses it holds arrive in this first draw.
+readSyncHash();
 renderSyncUi();
 syncWorkspace();
 // Come back to the tab the user left, not to whatever boot defaults to.

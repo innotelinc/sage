@@ -43,8 +43,9 @@ async function digest(value) {
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** The same identity the workspace uses: a panel session names a person, an
- *  access code names the instance. A share needs one or the other. */
+/** The same identity the workspace uses: a panel session names a person, and
+ *  otherwise the sync key the app made names the app. A share needs one or the
+ *  other; the reader of a share link needs neither. */
 async function identityFor(request, env = {}) {
   const secret = String(env.SAGE_ADMIN_SECRET || '').trim();
   if (secret) {
@@ -54,10 +55,9 @@ async function identityFor(request, env = {}) {
       return { key: await digest(`sub:${session.sub}`), label: session.email || 'signed-in operator' };
     }
   }
-  const code = String(request.headers.get('x-access-code') || '').trim();
-  const expected = String(env.ACCESS_CODE || '').trim();
-  if (code && expected && code === expected) {
-    return { key: await digest(`code:${code}`), label: 'access code' };
+  const sync = String(request.headers.get('x-sage-sync') || '').trim();
+  if (sync && sync.length <= 200) {
+    return { key: await digest(`sync:${sync}`), label: 'this app' };
   }
   return null;
 }
@@ -369,8 +369,8 @@ export async function handleShare(request, url, env = {}) {
   if (!identity) {
     return json(
       {
-        error: 'sign_in_required',
-        message: 'Set the access code in Settings, or sign in to the panel, to share a course.',
+        error: 'no_sync_key',
+        message: 'Open Sage in the app, which makes a sync key on first run, or open the link from another device.',
       },
       401
     );
