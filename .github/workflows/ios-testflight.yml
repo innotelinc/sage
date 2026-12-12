@@ -51,25 +51,37 @@ jobs:
           printf '%s' "$ASC_PRIVATE_KEY" > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
           chmod 600 ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
 
-      - name: Import the distribution certificate
+      # The certificate kept in IOS_DIST_P12 was revoked by the nightly cleanup on
+      # 11 December, which is why build 110 first stopped with "Signing certificate is
+      # invalid": that job keeps only the newest certificate of each type, so a
+      # certificate stored in a secret can be taken away underneath it. This run makes
+      # its own key and certificate, and revokes the certificate after the upload, so
+      # the team's three-certificate cap is never reached and nothing can go stale. The
+      # private key never leaves the runner.
+      - name: Make a signing certificate for this run
         env:
-          IOS_DIST_P12: ${{ secrets.IOS_DIST_P12 }}
-          IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          if [ -z "$IOS_DIST_P12" ] || [ -z "$IOS_DIST_P12_PASSWORD" ]; then
-            echo "IOS_DIST_P12 / IOS_DIST_P12_PASSWORD secrets are missing"; exit 1
-          fi
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/signing"
+          mkdir -p "$WORK"
+          openssl req -new -newkey rsa:2048 -nodes -keyout "$WORK/dist.key" -out "$WORK/dist.csr" \
+            -subj "/CN=Sage CI $(date -u +%Y%m%d%H%M)/C=US"
+          node scripts/asc-sign.mjs create --csr "$WORK/dist.csr" --out "$WORK/dist.pem"
+          openssl pkcs12 -export -inkey "$WORK/dist.key" -in "$WORK/dist.pem" \
+            -out "$WORK/dist.p12" -passout pass:sage-ci -name "Sage CI"
           KEYCHAIN="$RUNNER_TEMP/sage-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
-          printf '%s' "$IOS_DIST_P12" | base64 -D > "$RUNNER_TEMP/distribution.p12"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 3600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/distribution.p12" -k "$KEYCHAIN" -P "$IOS_DIST_P12_PASSWORD" \
+          security import "$WORK/dist.p12" -k "$KEYCHAIN" -P sage-ci \
             -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          rm -f "$RUNNER_TEMP/distribution.p12"
+          rm -f "$WORK/dist.key" "$WORK/dist.p12"
           echo "=== signing identities available to this run:"
           security find-identity -v -p codesigning "$KEYCHAIN"
 
@@ -386,6 +398,17 @@ jobs:
           IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
           COMPLIANCE: '1'
         run: node scripts/asc-iap.mjs
+
+      # A certificate that is not revoked holds one of the team's three distribution
+      # slots, and the next build would be refused. This runs whatever happened before
+      # it, so a failed archive does not leave one behind either.
+      - name: Revoke this run's certificate
+        if: always()
+        env:
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: node scripts/asc-sign.mjs revoke "${ASC_CERTIFICATE_ID:-}" || true
 
       - name: Keep the archive for debugging
         if: always()

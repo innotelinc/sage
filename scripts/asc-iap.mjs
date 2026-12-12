@@ -2025,9 +2025,13 @@ async function handleProfiles(mode) {
     .map((value) => value.trim())
     .filter(Boolean);
   const certificates = await listCertificates();
-  const distribution =
-    certificates.find((cert) => String(cert.attributes?.certificateType || '') === 'IOS_DISTRIBUTION') ||
-    certificates.find((cert) => String(cert.attributes?.certificateType || '') === 'DISTRIBUTION');
+  // A run that made its own certificate names it here: the profile has to carry that
+  // certificate, not whichever one this list happens to show first.
+  const pinned = String(process.env.ASC_CERTIFICATE_ID || '').trim();
+  const distribution = pinned
+    ? certificates.find((cert) => cert.id === pinned) || { id: pinned, attributes: { name: 'this run\u2019s certificate' } }
+    : certificates.find((cert) => String(cert.attributes?.certificateType || '') === 'IOS_DISTRIBUTION') ||
+      certificates.find((cert) => String(cert.attributes?.certificateType || '') === 'DISTRIBUTION');
   if (!distribution) {
     console.log('  profiles · FAILED · this team has no distribution certificate');
     process.exitCode = 1;
@@ -2040,7 +2044,7 @@ async function handleProfiles(mode) {
   await mkdir(directory, { recursive: true });
   for (const identifier of bundles) {
     const bundle = await ensureBundleId(identifier);
-    const profile = await ensureAppStoreProfile(bundle.id, identifier, distribution.id);
+    const profile = await ensureAppStoreProfile(bundle.id, identifier, distribution.id, { fresh: Boolean(pinned) });
     const uuid = profile?.attributes?.uuid;
     const content = profile?.attributes?.profileContent;
     if (!uuid || !content) {
@@ -2085,7 +2089,7 @@ async function ensureBundleId(identifier) {
   return created.data;
 }
 
-async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
+async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, options = {}) {
   // Any live profile for this bundle id will do: the team has one distribution
   // certificate, so its contents cannot differ between profiles. Apple refuses a
   // second profile with the same name, so creation is the fallback, not the norm.
@@ -2132,8 +2136,14 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
     return match;
   };
 
-  const existing = await reuse();
+  const existing = options.fresh ? null : await reuse();
   if (existing) return existing;
+
+  // A profile carries the certificate it was made with, so a build that signs with a
+  // certificate made minutes ago needs a profile of its own. The minute is in the name
+  // because Apple refuses two profiles with one name.
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  const fresh = `${wanted} ${stamp}`;
 
   const create = (profileName) =>
     call('POST', '/v1/profiles', {
@@ -2158,13 +2168,10 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
       const raced = await reuse(' after a 409');
       if (raced) return raced;
       // Apple conflicts on the name alone, and it counts profiles this list cannot
-      // reuse — a duplicate left by an older run is enough to refuse every build.
-      // A name with the minute in it cannot clash, so the build is not held up by a
-      // profile nobody can sign with.
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-      const renamed = `${wanted} ${stamp}`;
-      console.log(`  profile · ${wanted} is taken by a profile that cannot be reused; asking for ${renamed}`);
-      const created = await create(renamed);
+      // reuse — an invalid profile left by an older run is enough to refuse every
+      // build. A name with the minute in it cannot clash.
+      console.log(`  profile · ${wanted} is taken; asking for ${fresh}`);
+      const created = await create(fresh);
       console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
       return created.data;
     }
