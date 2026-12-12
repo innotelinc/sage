@@ -1,15 +1,23 @@
-# Deploy the web app (sage.innotel.tech) from CI.
+# Deploy the web app (sage.innotel.tech).
 #
-# The host serves this repository as a Compose stack; until now a release there
-# was a person running `git pull && docker compose up -d --build`. This does the
-# same thing over SSH on a dispatched run, and then reads the live origin back —
-# because a restarted container is not the same thing as a shipped change. The
-# site sat on styles.css?v=4.9.0 for a day after the stylesheet had moved on,
-# and nothing failed.
+# Two routes, chosen by which settings exist, so this works on Coolify and on a
+# plain host with a checkout:
 #
-# Repository secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY (a key whose login
-# can run docker compose in the checkout).
-# Repository variable (optional): DEPLOY_PATH — the checkout on the host.
+#   Coolify — the application on Coolify builds this repository. The deploy is
+#             asked for through Coolify's API, and the origin is then read back,
+#             so a container that restarted on an old image still fails here.
+#               Secrets:  COOLIFY_URL, COOLIFY_TOKEN
+#               Variable: COOLIFY_APP_UUID
+#
+#   SSH     — a checkout on a host runs docker compose (the older route).
+#               Secrets:  DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY
+#               Variable: DEPLOY_PATH
+#
+# Either way the live page is read back and compared with the asset versions in
+# this commit: the site once sat on styles.css?v=4.9.0 for a day after the
+# stylesheet had moved on, and nothing failed.
+#
+# Setup notes: deploy/coolify.md.
 
 name: Deploy (web)
 
@@ -17,15 +25,15 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit, branch or tag to deploy
+        description: Commit, branch or tag to deploy (the SSH route; Coolify builds its branch)
         default: main
         required: true
       path:
-        description: Checkout on the host — blank uses the DEPLOY_PATH variable, then /opt/sage
+        description: Checkout on the host for the SSH route — blank uses DEPLOY_PATH, then /opt/sage
         default: ""
         required: false
       url:
-        description: Origin to check after the restart
+        description: Origin to check after the deploy
         default: https://sage.innotel.tech
         required: true
       check:
@@ -42,39 +50,79 @@ permissions:
 
 jobs:
   deploy:
-    name: Pull, rebuild and read the origin back
+    name: Deploy, then read the origin back
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
-      - name: The secrets this needs are set
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          missing=0
-          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY; do
-            if [ -z "${!name}" ]; then
-              echo "::error::$name is empty. Add it under Settings → Secrets and variables → Actions → Secrets."
-              missing=1
-            fi
-          done
-          exit "$missing"
-
+      # The commit this run deploys: the SSH route checks it out on the host, and
+      # Coolify builds its own branch. It is read here for the asset versions the
+      # origin has to serve afterwards.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
 
+      # Which route this repository is set up for. A secret cannot be read in an
+      # `if`, so it is decided once here and every later step reads this answer.
+      - name: Choose the deploy route
+        id: route
+        env:
+          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          APP_UUID: ${{ vars.COOLIFY_APP_UUID }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$COOLIFY_URL" ] && [ -n "$COOLIFY_TOKEN" ] && [ -n "$APP_UUID" ]; then
+            echo "route=coolify" >> "$GITHUB_OUTPUT"
+            echo "deploying through Coolify at ${COOLIFY_URL%/} · application $APP_UUID"
+            exit 0
+          fi
+          if [ -n "$DEPLOY_HOST" ] && [ -n "$DEPLOY_USER" ] && [ -n "$DEPLOY_SSH_KEY" ]; then
+            echo "route=ssh" >> "$GITHUB_OUTPUT"
+            echo "deploying over SSH to $DEPLOY_HOST"
+            exit 0
+          fi
+          echo "route=none" >> "$GITHUB_OUTPUT"
+          {
+            echo "::error::No deploy route is set."
+            echo "::error::Coolify: add the secrets COOLIFY_URL and COOLIFY_TOKEN, and the variable COOLIFY_APP_UUID (deploy/coolify.md)."
+            echo "::error::SSH: add the secrets DEPLOY_HOST, DEPLOY_USER and DEPLOY_SSH_KEY."
+          } >&2
+          exit 1
+
+      - name: Ask Coolify to rebuild and start
+        if: steps.route.outputs.route == 'coolify'
+        env:
+          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          APP_UUID: ${{ vars.COOLIFY_APP_UUID }}
+        run: |
+          set -euo pipefail
+          base="${COOLIFY_URL%/}"
+          # Coolify answers with one deployment per call: its uuid, the resource
+          # and the queue message. The answer is printed whole, because the reason
+          # a deploy was refused is in it.
+          response=$(curl -fsS --max-time 60 \
+            -H "Authorization: Bearer $COOLIFY_TOKEN" \
+            -H "Accept: application/json" \
+            "$base/api/v1/deploy?uuid=$APP_UUID&force=false")
+          printf '%s\n' "$response"
+          printf '%s' "$response" | grep -q 'deployment_uuid' \
+            || { echo "::error::Coolify did not start a deployment — read its answer above."; exit 1; }
+
       - name: What is being deployed
         id: target
+        if: steps.route.outputs.route == 'ssh'
         run: |
           set -euo pipefail
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "short=$(git rev-parse --short=9 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare the key and the host entry
+        if: steps.route.outputs.route == 'ssh'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -102,6 +150,7 @@ jobs:
           chmod 600 ~/.ssh/config
 
       - name: Pull and rebuild on the host
+        if: steps.route.outputs.route == 'ssh'
         env:
           WANT_PATH: ${{ inputs.path }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
@@ -144,9 +193,9 @@ jobs:
           echo "expecting $want_css, $want_app, $want_shell"
 
           ok=0
-          for attempt in $(seq 1 30); do
+          for attempt in $(seq 1 60); do
             html=$(curl -fsS --max-time 20 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-              "$url/?deploy=${{ steps.target.outputs.short }}-$attempt" || true)
+              "$url/?deploy=${GITHUB_SHA:0:9}-$attempt" || true)
             if printf '%s' "$html" | grep -qF "$want_css" \
               && printf '%s' "$html" | grep -qF "$want_app" \
               && printf '%s' "$html" | grep -qF "$want_shell"; then
@@ -154,19 +203,19 @@ jobs:
               break
             fi
             echo "attempt $attempt: the origin is still serving an older build"
-            sleep 5
+            sleep 10
           done
 
           health=$(curl -fsS --max-time 20 "$url/api/health" || echo '<unreachable>')
           echo "health: ${health:0:400}"
           if [ "$ok" != 1 ]; then
-            echo "::error::$url is not serving $want_css — the container restarted but the new assets are not live. Check the checkout on the host, and any proxy or cache in front of it."
+            echo "::error::$url is not serving $want_css — the container restarted but the new assets are not live. Check the deploy log in Coolify (or the checkout on the host), and any proxy or cache in front of it."
             exit 1
           fi
           {
             echo "### Deployed"
             echo ""
-            echo "- commit: \`${{ steps.target.outputs.sha }}\`"
+            echo "- commit: \`$GITHUB_SHA\`"
             echo "- assets: $want_css, $want_app, $want_shell"
             echo "- health: \`${health:0:300}\`"
           } >> "$GITHUB_STEP_SUMMARY"

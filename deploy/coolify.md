@@ -1,0 +1,71 @@
+# Deploy the web app with Coolify
+
+Coolify builds this repository and runs the container. GitHub then asks Coolify
+to deploy and reads the live site back, so a release that did not take is a red
+run, not a surprise a day later.
+
+Two things are needed: the application in Coolify, and two secrets plus one
+variable in GitHub. Everything else is in this repository.
+
+## 1. The application in Coolify
+
+Create a resource from this repository (`innotelinc/sage`), then set:
+
+| Setting | Value |
+| --- | --- |
+| Branch | `main` |
+| Build pack | `Dockerfile` (the file is at the repo root) |
+| Port | `8787` |
+| Domain | `https://sage.innotel.tech` |
+| Health check | `GET /api/health`, expected `200` |
+
+Add one **persistent volume**: destination `/app/data`. Course workspaces and the
+usage counts live there, and a container without it starts empty after every
+deploy. `/app/threads` is optional and holds the older thread files.
+
+The proxy in front of Coolify ends TLS, so leave `TLS_CERT` and `TLS_KEY` empty
+and let it serve the container over plain HTTP on 8787.
+
+## 2. Environment variables in Coolify
+
+Copy the values you use now from `.env.example`. The ones that matter:
+
+- `AI_BASE_URL`, `OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`,
+  `AI_TRANSCRIBE_MODEL` — the gateway and its key. Without a key the app starts
+  but cannot answer.
+- `SAGE_DATA_DIR=/app/data` — must match the volume.
+- `MAGNATE_URL` — where bought session keys are claimed.
+- `CERULEAN_ISSUER`, `CERULEAN_CLIENT_ID`, `CERULEAN_CLIENT_SECRET`,
+  `SAGE_ADMIN_SECRET`, `SAGE_ADMIN_EMAILS` — the `/admin` sign-in. Register the
+  redirect URI `https://sage.innotel.tech/admin/callback` in Authentik.
+- `APP_ORIGIN=https://sage.innotel.tech`.
+- Stripe values only if subscriptions are switched on.
+
+There is no access code. Each app makes its own sync key, and the routes that
+spend gateway credits ask for it.
+
+## 3. GitHub settings
+
+Under **Settings → Secrets and variables → Actions**:
+
+- Secret `COOLIFY_URL` — the Coolify address, e.g. `https://coolify.example.com`
+- Secret `COOLIFY_TOKEN` — Coolify → **Keys & Tokens → API tokens**, a token
+  that may deploy
+- Variable `COOLIFY_APP_UUID` — the application's UUID, from its URL in Coolify
+  (`/project/…/application/<uuid>`) or its page
+
+Then run **Actions → Deploy (web) → Run workflow**. It asks Coolify to rebuild,
+waits up to ten minutes, and fails unless `sage.innotel.tech` serves the exact
+`styles.css`, `app.js` and `shell.js` versions in this commit.
+
+## Optional: deploy on every push
+
+Connect the repository in Coolify (GitHub App or webhook) and a push to `main`
+starts a build by itself. The GitHub workflow is then the check, not the
+trigger; run it after the push to confirm the origin moved.
+
+## The older route
+
+An SSH route still exists for a host with a checkout: secrets `DEPLOY_HOST`,
+`DEPLOY_USER`, `DEPLOY_SSH_KEY` and the variable `DEPLOY_PATH`. The workflow uses
+Coolify when its three settings are present, and SSH only when they are not.

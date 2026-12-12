@@ -119,13 +119,15 @@ with every request, so a stranger who finds the URL cannot spend your credits.
 
 ### Deploying the public instance
 
-`sage.innotel.tech` is an ordinary checkout of this repository on a host, run with the Compose file above. The
-**Deploy (web)** workflow (Actions → Run workflow, or `gh workflow run deploy-web.yml -R innotelinc/sage`) fast-forwards
-that checkout to a commit you choose, rebuilds the container there, and then reads the live origin back: the asset
-versions in its own `public/index.html` must be the ones the site is serving, so a restart that did not replace the
-files fails the run instead of reporting green. It needs three repository secrets — `DEPLOY_HOST`, `DEPLOY_USER` and
-`DEPLOY_SSH_KEY`, whose login can run `docker compose` in that checkout — and optionally a `DEPLOY_PATH` variable when
-the checkout is not at `/opt/sage`.
+`sage.innotel.tech` runs this repository as a container, either on Coolify or on a plain host with the Compose file
+above. The **Deploy (web)** workflow (Actions → Run workflow, or `gh workflow run deploy-web.yml -R innotelinc/sage`)
+asks Coolify to rebuild and start it, or fast-forwards a host checkout and rebuilds there. Either way it then reads the
+live origin back: the asset versions in its own `public/index.html` must be the ones the site is serving, so a restart
+that did not replace the files fails the run instead of reporting green.
+
+On Coolify it needs the secrets `COOLIFY_URL` and `COOLIFY_TOKEN`, and the variable `COOLIFY_APP_UUID`; on a host it
+needs `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` and optionally `DEPLOY_PATH`. **deploy/coolify.md** lists every
+setting the application on Coolify needs, including the `/app/data` volume that holds course workspaces.
 
 ### Serving HTTPS
 

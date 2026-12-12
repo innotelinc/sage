@@ -12,6 +12,8 @@ COPY package.json ./
 COPY server.mjs worker.mjs ./
 COPY src ./src
 COPY public ./public
+# The About page is the landing page from web/landing, served at /about.
+COPY web ./web
 
 # Transcripts live under /app/threads; the relay keeps frames in memory only.
 # /app/data holds the operator panel's settings, so it has to exist in the image
