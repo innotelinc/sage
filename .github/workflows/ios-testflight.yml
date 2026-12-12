@@ -324,11 +324,11 @@ jobs:
           test -f "$PUBLIC/recordings.js" || { echo "recordings.js is not in the archive"; exit 1; }
           grep -q "MAX_TOTAL_BYTES = 512" "$PUBLIC/recordings.js" || { echo "recordings.js holds the old budget"; exit 1; }
           grep -q "takeStamp" "$PUBLIC/recordings.js" || { echo "recordings.js has no take naming"; exit 1; }
-          grep -q "sage-shell-v56" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v56"; exit 1; }
+          grep -q "sage-shell-v57" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v57"; exit 1; }
           grep -q "app.js?v=5.1.8" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.1.8"; exit 1; }
           grep -q "essaySaved" "$PUBLIC/index.html" || { echo "index.html has no saved-essay list"; exit 1; }
           grep -q "sheetView" "$PUBLIC/index.html" || { echo "index.html has no in-page revision sheet"; exit 1; }
-          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v56), index.html (app.js?v=5.1.8), saved essays, in-page sheet"
+          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v57), index.html (app.js?v=5.1.8), saved essays, in-page sheet"
 
       - name: Verify the extension is inside the app
         run: |
