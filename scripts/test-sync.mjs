@@ -22,6 +22,7 @@ const ok = (value, message) => {
 
 const dir = await mkdtemp(path.join(tmpdir(), 'sage-sync-'));
 const { handleWorkspace } = await import('../src/workspace.mjs');
+const { handleRequest } = await import('../src/app.mjs');
 
 const SYNC = 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz';
 const OTHER = 'another-device-key-0123456789abcdefghijklmnopqrstuvwxyz';
@@ -115,6 +116,38 @@ res = await call('DELETE', undefined, { 'x-sage-sync': OTHER });
 same(res.status, 200, 'the other key can clear its own');
 const files = await readdir(path.join(dir, 'workspaces')).catch(() => []);
 same(files.filter((name) => name.endsWith('.json')).length, 0, 'nothing is left on disk');
+
+/* ── the routes that spend credits need the same key ──────────── */
+const chat = (headers = {}) =>
+  handleRequest(
+    new Request('http://localhost/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ mode: 'note', text: 'hi' }),
+    }),
+    {},
+    {}
+  );
+
+res = await chat();
+same(res.status, 401, 'a chat turn without the app key is refused');
+same((await res.json()).error, 'no_sync_key', 'and it names the missing key');
+
+res = await chat({ 'x-access-code': SYNC });
+same(res.status, 401, 'the old access-code header does not reach chat');
+
+res = await chat({ 'x-sage-sync': 'short' });
+same(res.status, 401, 'a key that is not the app\u2019s shape is refused');
+
+res = await chat({ 'x-sage-sync': SYNC });
+ok(res.status !== 401, 'the app key gets past the gate');
+
+res = await handleRequest(new Request('http://localhost/api/health'), {}, {});
+same(res.status, 200, 'health stays open to anyone');
+res = await handleRequest(new Request('http://localhost/api/plans'), {}, {});
+same(res.status, 200, 'the price list stays open');
+res = await handleRequest(new Request('http://localhost/api/store'), {}, {});
+ok(res.status !== 401, 'the catalog stays open');
 
 await rm(dir, { recursive: true, force: true });
 console.log(`  ${checks} checks passed`);

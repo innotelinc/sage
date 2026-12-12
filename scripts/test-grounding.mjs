@@ -33,7 +33,7 @@ const post = (mode) =>
   handleRequest(
     new Request('http://localhost/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-sage-sync': 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz' },
       body: JSON.stringify({
         mode,
         text: 'What is osmosis?',
@@ -72,7 +72,7 @@ assert.deepEqual(essayBody.grounded, ['lecture-3.pdf'], 'essay is grounded too')
 const ungrounded = await handleRequest(
   new Request('http://localhost/api/chat', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-sage-sync': 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz' },
     body: JSON.stringify({ mode: 'note', text: 'Anything new?' }),
   }),
   { AI_API_KEY: 'stub', AI_CHAT_MODEL: 'stub/chat' },

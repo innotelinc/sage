@@ -123,6 +123,23 @@ function isDataImage(value) {
  * session and share routes take their identity from the sync key the app made.
  */
 
+/** The app's own sync key, when the request carries a well-formed one. */
+function appKeyOf(request) {
+  const key = String(request.headers.get('x-sage-sync') || '').trim();
+  return /^[A-Za-z0-9_-]{20,200}$/.test(key) ? key : '';
+}
+
+/**
+ * Everything past the free endpoints can spend gateway credits: a chat turn, a
+ * transcription, a bought session, a relay frame. The caller proves it is the app
+ * by sending the sync key the app made on the device, so the address alone is not
+ * enough to run up a bill. A SaaS instance answers for itself instead.
+ */
+function allowedToSpend(request, runtime, cfg) {
+  if (typeof runtime.authorise === 'function' && runtime.authorise(request, cfg) === true) return true;
+  return Boolean(appKeyOf(request));
+}
+
 /** The address a request came from, as far as the proxy chain in front knows. */
 function clientIp(request) {
   const forwarded = String(request.headers.get('x-forwarded-for') || '').split(',')[0].trim();
@@ -713,10 +730,23 @@ export async function handleRequest(request, env = {}, runtime = {}) {
     return handleShare(request, url, env);
   }
 
-  // The catalog is a price list, not a secret: it is answered before anything
-  // else so the app can say what a session costs.
+  // The catalog is a price list, not a secret: it is answered before the gate so
+  // the app can say what a session costs.
   if (url.pathname === '/api/store' && request.method === 'GET') {
     return handleStore(request, url, cfg, json);
+  }
+
+  // Past here a request can spend the instance's gateway credits. Health, plans
+  // and the catalog above are free to read; everything below needs the key the
+  // app made on the device, so a stranger who finds the address gets nothing.
+  if (!allowedToSpend(request, runtime, cfg)) {
+    return json(
+      {
+        error: 'no_sync_key',
+        message: 'Open Sage in the app. The address on its own does not answer questions.',
+      },
+      401,
+    );
   }
 
   const client = withClientCredentials(request, env, cfg);

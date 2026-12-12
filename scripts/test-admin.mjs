@@ -247,18 +247,36 @@ try {
   const health = await (await fetch(`${ORIGIN}/api/health`)).json();
   check('health names the app key as the identity', health.sync === 'app-key', JSON.stringify(health.sync));
   check('health no longer reports a code requirement', !('authRequired' in health));
-  const chatOpen = await fetch(`${ORIGIN}/api/chat`, {
+  // The routes that spend gateway credits need the app's key: the address alone
+  // is not enough to run up a bill.
+  const chatNoKey = await fetch(`${ORIGIN}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: '{"mode":"note","text":"hi"}',
   });
-  check('the API is not gated by an access code', chatOpen.status !== 401, `status=${chatOpen.status}`);
+  const chatNoKeyBody = await chatNoKey.json();
+  check(
+    'a chat turn without the app key is refused',
+    chatNoKey.status === 401 && chatNoKeyBody.error === 'no_sync_key',
+    `${chatNoKey.status} ${chatNoKeyBody.error}`,
+  );
+  const chatKey = await fetch(`${ORIGIN}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-sage-sync': SYNC_KEY },
+    body: '{"mode":"note","text":"hi"}',
+  });
+  const chatKeyBody = await chatKey.json().catch(() => ({}));
+  check(
+    'the app key reaches the chat route',
+    chatKey.status !== 401 && chatKeyBody.error !== 'no_sync_key',
+    `status=${chatKey.status}`,
+  );
   const oldHeader = await fetch(`${ORIGIN}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-access-code': 'from-environment' },
     body: '{"mode":"note","text":"hi"}',
   });
-  check('an old access-code header changes nothing', oldHeader.status !== 401, `status=${oldHeader.status}`);
+  check('an old access-code header does not reach chat', oldHeader.status === 401, `status=${oldHeader.status}`);
 
   // The workspace and the live session are the routes that need an identity.
   const workspaceNoKey = await fetch(`${ORIGIN}/api/workspace`);

@@ -294,6 +294,11 @@ the same courses somewhere else, open **Settings → Sync this device**, copy th
 — the same page at `https://sage.innotel.tech` works like the phone, and a device that opens the link adopts that
 key. A new key starts an empty workspace; the old one is left untouched on the server.
 
+A sync key is also what lets the app spend the instance's gateway credits: a chat turn, a transcription, a bought
+session and a relay frame all need the `x-sage-sync` header. Health, the price list and the catalog stay open, so the
+app can start and show what a session costs before anything is saved. A request without a key is answered 401
+`no_sync_key`, so finding the address is not enough to run up a bill.
+
 ## Privacy
 
 The key lives in `.env`, gitignored and never served — static files come only from `public/`, and traversal is

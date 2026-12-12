@@ -34,7 +34,8 @@ const post = (mode, text) =>
   handleRequest(
     new Request('http://localhost/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // The chat route spends credits, so it needs the app's own key
+      headers: { 'content-type': 'application/json', 'x-sage-sync': 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz' },
       body: JSON.stringify({ mode, text, sources: [{ name: 'lecture-3.pdf', text: 'Osmosis.' }] }),
     }),
     { AI_API_KEY: 'stub', AI_CHAT_MODEL: 'stub/chat' },

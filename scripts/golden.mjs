@@ -160,7 +160,7 @@ export async function runCase(golden, kase, { live = false, scripted = null } = 
     const res = await handleRequest(
       new Request('http://localhost/api/chat', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-sage-sync': 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz' },
         body: JSON.stringify({ mode: kase.mode || 'answer', text: kase.question, sources: sourcesOf(golden) }),
       }),
       { AI_API_KEY: live ? process.env.AI_API_KEY : 'stub', AI_CHAT_MODEL: live ? process.env.AI_CHAT_MODEL || '' : 'stub/chat' },

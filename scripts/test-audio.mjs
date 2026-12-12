@@ -33,7 +33,7 @@ const request = (text) =>
   handleRequest(
     new Request('http://localhost/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-sage-sync': 'test-sync-key-0123456789abcdefghijklmnopqrstuvwxyz' },
       body: JSON.stringify({ mode: 'note', text }),
     }),
     { AI_API_KEY: 'stub', AI_CHAT_MODEL: 'stub/chat' },
