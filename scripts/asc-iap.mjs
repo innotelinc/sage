@@ -2116,16 +2116,14 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
       );
     }
     // A trailing space or a different case is not a different profile to Apple, so
-    // the comparison is on the trimmed, lowercased name.
-    const match =
-      usable.find((profile) => sameBundle(profile) && name(profile) === wanted.toLowerCase()) ||
-      usable.find(
-        (profile) =>
-          sameBundle(profile) &&
-          String(profile.attributes?.profileType || '') === 'IOS_APP_STORE' &&
-          name(profile).includes(identifier.toLowerCase())
-      ) ||
-      null;
+    // the comparison is on the trimmed, lowercased name. A profile is matched on the
+    // whole name, or on the name plus a suffix, and never on a part of it:
+    // `Sage App Store us.inotell.sage` is a prefix of `…us.inotell.sage.broadcast`, so
+    // a contains-match handed the broadcast profile to the app target and the archive
+    // refused it with "has app ID us.inotell.sage.broadcast, which does not match".
+    const sameName = (profile) =>
+      name(profile) === wanted.toLowerCase() || name(profile).startsWith(`${wanted.toLowerCase()} `);
+    const match = usable.find((profile) => sameBundle(profile) && sameName(profile)) || null;
     if (match) {
       console.log(
         `  profile · reusing ${match.attributes?.name} for ${identifier}${note} · ${all.length} on the team`
@@ -2140,9 +2138,10 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
   if (existing) return existing;
 
   // A profile carries the certificate it was made with, so a build that signs with a
-  // certificate made minutes ago needs a profile of its own. The minute is in the name
-  // because Apple refuses two profiles with one name.
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  // certificate made minutes ago needs a profile of its own. The second is in the name
+  // because Apple refuses two profiles with one name, and two runs were minutes apart
+  // once and the second one was answered 409.
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
   const fresh = `${wanted} ${stamp}`;
 
   const create = (profileName) =>
@@ -2165,13 +2164,19 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
     // A profile made seconds ago by another run is a race, not a failure — but a
     // 409 also means the list above disagreed with Apple, so it is re-read here.
     if (error.status === 409 || /409/.test(String(error.message))) {
-      const raced = await reuse(' after a 409');
-      if (raced) return raced;
-      // Apple conflicts on the name alone, and it counts profiles this list cannot
-      // reuse — an invalid profile left by an older run is enough to refuse every
-      // build. A name with the minute in it cannot clash.
-      console.log(`  profile · ${wanted} is taken; asking for ${fresh}`);
-      const created = await create(fresh);
+      // A profile made seconds ago by another run is a race, not a failure. It is only
+      // reused when this run did not bring a certificate of its own: a profile carries
+      // the certificate it was made with, so one that matches another run is exactly
+      // what Xcode answers with "doesn't include signing certificate".
+      if (!options.fresh) {
+        const raced = await reuse(' after a 409');
+        if (raced) return raced;
+      }
+      // Apple conflicts on the name alone. One more name is cheap; a profile carrying
+      // another run's certificate is not, so this never falls back to one of those.
+      const again = `${fresh}-${Math.random().toString(36).slice(2, 6)}`;
+      console.log(`  profile · ${fresh} is taken; asking for ${again}`);
+      const created = await create(again);
       console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
       return created.data;
     }
