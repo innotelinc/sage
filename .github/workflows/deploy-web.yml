@@ -105,13 +105,15 @@ jobs:
           # Coolify answers with one deployment per call: its uuid, the resource
           # and the queue message. The answer is printed whole, because the reason
           # a deploy was refused is in it.
-          response=$(curl -fsS --max-time 60 \
+          # Coolify 4.7 answers a GET here with 405 "This endpoint has changed
+          # to a POST request.", so the call is a POST with no body.
+          response=$(curl -fsS --max-time 60 -X POST \
             -H "Authorization: Bearer $COOLIFY_TOKEN" \
             -H "Accept: application/json" \
             "$base/api/v1/deploy?uuid=$APP_UUID&force=false")
           printf '%s\n' "$response"
           printf '%s' "$response" | grep -q 'deployment_uuid' \
-            || { echo "::error::Coolify did not start a deployment — read its answer above."; exit 1; }
+            || { echo "::error::Coolify did not start a deployment - read its answer above."; exit 1; }
 
       - name: What is being deployed
         id: target

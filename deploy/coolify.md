@@ -20,13 +20,25 @@ Create a resource from this repository (`innotelinc/sage`), then set:
 | --- | --- |
 | Branch | `main` |
 | Build pack | `Dockerfile` (the file is at the repo root) |
+| Dockerfile | `/Dockerfile` |
 | Port | `8787` |
 | Domain | `https://sage.innotel.tech` |
-| Health check | `GET /api/health`, expected `200` |
+| Health check | off — see below |
+| Host port | `8791:8787` on the Coolify host |
+
+**Health check off.** The image is `node:alpine` and has no `curl`, so Coolify's
+container health check cannot run and the deploy is marked failed even when the
+app is up. The image carries its own `HEALTHCHECK` (`node -e fetch /api/health`),
+and the deploy workflow reads the origin back, so nothing is lost.
 
 Add one **persistent volume**: destination `/app/data`. Course workspaces and the
 usage counts live there, and a container without it starts empty after every
 deploy. `/app/threads` is optional and holds the older thread files.
+
+**How the name reaches the container.** This Coolify host has no proxy of its own
+(`proxy: NONE`), so the app is published on a host port and the estate edge does
+the routing and TLS: point `sage.innotel.tech` at `http://192.168.1.85:8791`, not
+at `https://192.168.1.94:443` as before. The app listens on plain HTTP on 8787.
 
 The proxy in front of Coolify ends TLS, so leave `TLS_CERT` and `TLS_KEY` empty
 and let it serve the container over plain HTTP on 8787.
@@ -62,6 +74,24 @@ Under **Settings → Secrets and variables → Actions**:
 Then run **Actions → Deploy (web) → Run workflow**. It asks Coolify to rebuild,
 waits up to ten minutes, and fails unless `sage.innotel.tech` serves the exact
 `styles.css`, `app.js` and `shell.js` versions in this commit.
+
+Coolify 4.7 takes the deploy as `POST /api/v1/deploy?uuid=…`; a GET answers 405
+*"This endpoint has changed to a POST request."*
+
+## What is set up now
+
+| Thing | Value |
+| --- | --- |
+| Project | `Sage` (`vdmcqqsivihup086c5ejxp7o`) |
+| Application | `sage` (`ue1hcjef8gzshv9kbo1mtwly`) |
+| Server / destination | `localhost` (`zdvycsc39cpmusgwteeuw1mb`), network `coolify` |
+| Published at | `http://192.168.1.85:8791` |
+| Volume | `ue1hcjef8gzshv9kbo1mtwly-sage-data` → `/app/data` |
+| Env set by the API | `SAGE_DATA_DIR=/app/data`, `APP_ORIGIN=https://sage.innotel.tech` |
+
+The gateway key, the Apple and Stripe values and the Cerulean/`SAGE_ADMIN_*`
+values are not set yet, so chat answers `503 no_key` and `/admin` cannot sign in
+until they are pasted into the application's environment in Coolify.
 
 ## Optional: deploy on every push
 
