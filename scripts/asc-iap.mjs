@@ -50,6 +50,8 @@ const SHOT_DIR_DUO = (process.env.APP_STORE_SHOTS_DUO || '').trim();
 const CERTS = String(process.env.CERTS || '').trim().toLowerCase();
 /** Profiles are not capped, so the archive is signed with one instead of minting a cert. */
 const PROFILES = String(process.env.PROFILES || '').trim().toLowerCase();
+/** The ids of the profiles this run made, so the same run can delete them after it uploads. */
+const PROFILE_IDS_FILE = (process.env.IOS_PROFILE_IDS_FILE || '.ios-profile-ids.json').trim();
 /** TestFlight keeps every upload until it is expired; this is the way to prune it. */
 const TESTFLIGHT = String(process.env.TESTFLIGHT || '').trim().toLowerCase();
 /** Answers the build's export-compliance question, which otherwise blocks testers. */
@@ -2015,8 +2017,9 @@ async function handleCertificates(mode) {
  *   PROFILES=ensure
  */
 async function handleProfiles(mode) {
+  if (mode === 'delete') return deleteRunProfiles();
   if (mode !== 'ensure') {
-    console.log(`  profiles · unknown mode "${mode}" — use ensure`);
+    console.log(`  profiles · unknown mode "${mode}" — use ensure or delete`);
     process.exitCode = 1;
     return;
   }
@@ -2037,14 +2040,23 @@ async function handleProfiles(mode) {
     process.exitCode = 1;
     return;
   }
+  // Nothing is made past this point when the read fails: the ids file from an older
+  // run must not be deleted as if this one had made it.
+  await writeFile(PROFILE_IDS_FILE, '[]\n');
   console.log(`  profiles · signing with ${distribution.attributes?.name} · ${distribution.id}`);
 
   const exported = {};
+  // A profile names the certificate it was made with, so a profile made by this run
+  // is of no use to the next one — and Apple's list is where it piles up. What this
+  // run makes is written down here and deleted by the same run after the upload.
+  const made = [];
   const directory = join(process.env.HOME || '.', 'Library', 'MobileDevice', 'Provisioning Profiles');
   await mkdir(directory, { recursive: true });
   for (const identifier of bundles) {
     const bundle = await ensureBundleId(identifier);
-    const profile = await ensureAppStoreProfile(bundle.id, identifier, distribution.id, { fresh: Boolean(pinned) });
+    const { profile, created } = await ensureAppStoreProfile(bundle.id, identifier, distribution.id, {
+      fresh: Boolean(pinned),
+    });
     const uuid = profile?.attributes?.uuid;
     const content = profile?.attributes?.profileContent;
     if (!uuid || !content) {
@@ -2058,8 +2070,11 @@ async function handleProfiles(mode) {
     // target is left on automatic signing while the extension is pinned.
     const slot = /\.broadcast$/.test(identifier) ? 'EXT_PROFILE_UUID' : 'APP_PROFILE_UUID';
     exported[slot] = uuid;
+    if (created) made.push({ id: profile.id, name: profile.attributes?.name || '', identifier });
     console.log(`  profiles · ${identifier} · ${profile.attributes?.name} · ${slot} · ${uuid}`);
   }
+  await writeFile(PROFILE_IDS_FILE, `${JSON.stringify(made, null, 2)}\n`);
+  console.log(`  profiles · ${made.length} made by this run · recorded in ${PROFILE_IDS_FILE}`);
   // A file, not $GITHUB_ENV: the env file is shared with every other step and a
   // missing newline on the last entry silently swallows the first variable — which
   // is exactly how build 66 signed the app automatically and the extension manually.
@@ -2135,7 +2150,7 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
   };
 
   const existing = options.fresh ? null : await reuse();
-  if (existing) return existing;
+  if (existing) return { profile: existing, created: false };
 
   // A profile carries the certificate it was made with, so a build that signs with a
   // certificate made minutes ago needs a profile of its own. The second is in the name
@@ -2159,7 +2174,7 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
   try {
     const created = await create(wanted);
     console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
-    return created.data;
+    return { profile: created.data, created: true };
   } catch (error) {
     // A profile made seconds ago by another run is a race, not a failure — but a
     // 409 also means the list above disagreed with Apple, so it is re-read here.
@@ -2170,7 +2185,7 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
       // what Xcode answers with "doesn't include signing certificate".
       if (!options.fresh) {
         const raced = await reuse(' after a 409');
-        if (raced) return raced;
+        if (raced) return { profile: raced, created: false };
       }
       // Apple conflicts on the name alone. One more name is cheap; a profile carrying
       // another run's certificate is not, so this never falls back to one of those.
@@ -2178,10 +2193,61 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId, opti
       console.log(`  profile · ${fresh} is taken; asking for ${again}`);
       const created = await create(again);
       console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
-      return created.data;
+      return { profile: created.data, created: true };
     }
     throw error;
   }
+}
+
+/**
+ * Deletes the profiles this run made, after it has uploaded.
+ *
+ * A profile carries the certificate it was made with, and a run makes its own
+ * certificate, so a profile is spent once the ipa is uploaded. Left on the team it is
+ * a row that no later build can use, and Apple's list fills with them.
+ *
+ *   PROFILES=delete
+ *
+ * The ids come from the file written when the profiles were made, so this can only
+ * remove what this run created. It runs after the upload and runs on failure too, so
+ * a build that stopped at the archive does not leave a profile behind either.
+ */
+async function deleteRunProfiles() {
+  let made = [];
+  try {
+    made = JSON.parse(await readFile(PROFILE_IDS_FILE, 'utf8'));
+  } catch {
+    console.log(`  profiles · no ${PROFILE_IDS_FILE} for this run — nothing to delete`);
+    return;
+  }
+  if (!Array.isArray(made) || !made.length) {
+    console.log('  profiles · this run made none — nothing to delete');
+    return;
+  }
+  console.log(`  profiles · deleting ${made.length} made by this run`);
+  let failed = 0;
+  for (const row of made) {
+    const label = `${row.name || row.id}${row.identifier ? ` (${row.identifier})` : ''}`;
+    try {
+      await call('DELETE', `/v1/profiles/${row.id}`);
+      console.log(`  profile · deleted ${label}`);
+    } catch (error) {
+      // Already gone is the state this step wants, so it is not a failure.
+      if (error.status === 404) {
+        console.log(`  profile · already gone ${label}`);
+        continue;
+      }
+      failed += 1;
+      console.log(`  profile · FAILED ${label} · ${error.message}`);
+    }
+  }
+  if (failed) {
+    console.log(`  profiles · ${failed} could not be deleted`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log('  profiles · the team holds only what it held before this run');
+  await writeFile(PROFILE_IDS_FILE, '[]\n');
 }
 
 /**

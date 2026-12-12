@@ -36,7 +36,7 @@
     <title>Sage · course agent</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=4.9.5" />
+    <link rel="stylesheet" href="/styles.css?v=4.9.6" />
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -399,6 +399,11 @@
                 </span>
               </div>
               <div class="prose" id="essayOutput"></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Saved essays</h2></div>
+              <p class="mini muted">Every essay stays with this course. Open one to read it again after a reload, without writing it again.</p>
+              <div id="essaySaved" class="stack"></div>
             </div>
           </section>
 
@@ -858,9 +863,20 @@
       </div>
     </div>
 
+    <!-- The revision sheet opens here, inside the page. A new window is blocked by
+         the phone's browser, and a blocked sheet reads as a button that did nothing. -->
+    <div class="sheet-view" id="sheetView" hidden>
+      <div class="sheet-bar">
+        <span class="sheet-title">Revision sheet</span>
+        <button type="button" class="mini" id="btnSheetPrint">Print or save as PDF</button>
+        <button type="button" class="mini" id="btnSheetClose">Close</button>
+      </div>
+      <div id="sheetBody" dir="auto"></div>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=5.1.6"></script>
+    <script type="module" src="/app.js?v=5.1.7"></script>
     <script type="module" src="/shell.js?v=5.1.1"></script>
     <script type="module" src="/profile.js?v=3.3.0"></script>
   </body>

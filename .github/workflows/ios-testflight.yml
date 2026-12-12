@@ -324,9 +324,11 @@ jobs:
           test -f "$PUBLIC/recordings.js" || { echo "recordings.js is not in the archive"; exit 1; }
           grep -q "MAX_TOTAL_BYTES = 512" "$PUBLIC/recordings.js" || { echo "recordings.js holds the old budget"; exit 1; }
           grep -q "takeStamp" "$PUBLIC/recordings.js" || { echo "recordings.js has no take naming"; exit 1; }
-          grep -q "sage-shell-v54" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v54"; exit 1; }
-          grep -q "app.js?v=5.1.6" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.1.6"; exit 1; }
-          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v54), index.html (app.js?v=5.1.6)"
+          grep -q "sage-shell-v55" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v55"; exit 1; }
+          grep -q "app.js?v=5.1.7" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.1.7"; exit 1; }
+          grep -q "essaySaved" "$PUBLIC/index.html" || { echo "index.html has no saved-essay list"; exit 1; }
+          grep -q "sheetView" "$PUBLIC/index.html" || { echo "index.html has no in-page revision sheet"; exit 1; }
+          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v55), index.html (app.js?v=5.1.7), saved essays, in-page sheet"
 
       - name: Verify the extension is inside the app
         run: |
@@ -415,6 +417,20 @@ jobs:
           IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
           COMPLIANCE: '1'
         run: node scripts/asc-iap.mjs
+
+      # A profile carries the certificate it was made with, and this run made its own
+      # certificate, so the profile is spent once the ipa is uploaded: no later build
+      # can sign with it. Left behind, they fill Apple's list with rows nothing uses.
+      # The ids were written when the profiles were made, so only this run's are removed,
+      # and it runs whatever happened before it.
+      - name: Delete this run's profiles
+        if: always()
+        env:
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          PROFILES: delete
+        run: node scripts/asc-iap.mjs || echo "a profile could not be deleted; the next run lists them"
 
       # A certificate that is not revoked holds one of the team's three distribution
       # slots, and the next build would be refused. This runs whatever happened before

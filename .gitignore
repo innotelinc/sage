@@ -10,6 +10,7 @@ dist/
 /public/iap-status.json
 node_modules//android/capacitor.config.json
 .ios-signing.json
+.ios-profile-ids.json
 
 # headless browser profile the screenshot script creates and deletes
 .tmp-shots-profile/

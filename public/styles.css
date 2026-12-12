@@ -1413,3 +1413,32 @@ dialog.sheet form {
 .reader-tools { display: flex; gap: 6px; }
 .reader-edit { width: 100%; margin: 4px 0 6px; font: inherit; }
 .readonly-badge { font-size: 0.68rem; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; }
+
+/* ── revision sheet ──────────────────────────────────────────
+   The sheet is part of the page, not a new window: a phone blocks a window it did
+   not ask for, and a blocked sheet looks like a button that did nothing. It prints
+   on white whatever the app theme, because it is made for paper. */
+.sheet-view { position: fixed; inset: 0; z-index: 70; overflow: auto; background: #fff; color: #111; }
+.sheet-view[hidden] { display: none; }
+.sheet-bar { position: sticky; top: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #f2f3f7; color: #111; border-bottom: 1px solid #d7d9e0; }
+.sheet-title { font-weight: 600; margin-right: auto; }
+#sheetBody { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; font: 12pt/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; color: #111; }
+#sheetBody h1 { font-size: 21pt; margin: 0 0 2px; }
+#sheetBody h2 { font-size: 11pt; text-transform: uppercase; letter-spacing: 0.08em; margin: 22px 0 8px; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
+#sheetBody .meta { color: #555; font-size: 10pt; margin: 0 0 6px; }
+#sheetBody .muted { color: #777; }
+#sheetBody ul { margin: 0; padding-left: 18px; }
+#sheetBody li { margin: 0 0 6px; break-inside: avoid; }
+#sheetBody .q { break-inside: avoid; margin: 0 0 12px; }
+#sheetBody .qt { margin: 0 0 3px; color: #444; }
+#sheetBody .qa { margin: 0 0 4px; }
+#sheetBody .work { margin: 0 0 0 10px; padding-left: 8px; border-left: 2px solid #ddd; color: #333; }
+#sheetBody .why { margin: 4px 0 0; color: #333; }
+#sheetBody .foot { margin-top: 26px; color: #666; font-size: 9pt; }
+@media print {
+  @page { margin: 16mm; }
+  body > *:not(#sheetView) { display: none !important; }
+  .sheet-bar { display: none !important; }
+  .sheet-view { position: static; overflow: visible; background: #fff; }
+  #sheetBody { max-width: none; margin: 0; padding: 0; }
+}

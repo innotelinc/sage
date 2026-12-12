@@ -2343,6 +2343,7 @@ function switchCourse(id, options = {}) {
   persist();
   renderCourseUi();
   renderMemory();
+  renderSavedEssays();
   hydrateFeeds();
   renderPackStatus();
   renderFoundation();
@@ -2611,6 +2612,7 @@ function recordHistory(kind, entry) {
   persist();
   renderPackStatus();
   renderFoundation();
+  if (kind === 'essays') renderSavedEssays();
 }
 
 /* Merge, never replace: the device being imported into may already know things
@@ -2840,6 +2842,7 @@ function importPack(file) {
     persist();
     hydrateFeeds();
     renderMemory();
+    renderSavedEssays();
     updateStatus();
     renderCourseUi();
     renderPackStatus(`Last import: ${packCounts(pack)}.`);
@@ -2859,6 +2862,8 @@ function renderPackStatus(extra = '') {
 
 /* A sheet is for the night before, not for scrolling: reasoning first, no
    buttons, page breaks that keep a question and its answer together. */
+let sheetOpenedFrom = null;
+
 function revisionSheet() {
   const pack = buildPack();
   const esc = escapeHtml;
@@ -2884,29 +2889,15 @@ function revisionSheet() {
   const sources = pack.history.sources.slice(-10).map((s) => `<li>${esc(String(s.question || 'Material read'))}</li>`).join('');
   const traits = pack.persona.traits.length ? `<ul>${bullets(pack.persona.traits)}</ul>` : '<p class="muted">Nothing learned yet.</p>';
 
-  const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8" />
-<title>${esc(pack.course || 'Sage')} — revision sheet</title>
-<style>
-  @page { margin: 16mm; }
-  :root { color-scheme: light; }
-  body { margin: 0; font: 12pt/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; color: #111; background: #fff; }
-  h1 { font-size: 21pt; margin: 0 0 2px; }
-  h2 { font-size: 11pt; text-transform: uppercase; letter-spacing: .08em; margin: 22px 0 8px; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-  .meta { color: #555; font-size: 10pt; margin: 0 0 6px; }
-  .muted { color: #777; }
-  ul { margin: 0; padding-left: 18px; }
-  li { margin: 0 0 6px; break-inside: avoid; }
-  .q { break-inside: avoid; margin: 0 0 12px; }
-  .qt { margin: 0 0 3px; color: #444; }
-  .qa { margin: 0 0 4px; }
-  .work { margin: 0 0 0 10px; padding-left: 8px; border-left: 2px solid #ddd; color: #333; }
-  .why { margin: 4px 0 0; color: #333; }
-  .foot { margin-top: 26px; color: #666; font-size: 9pt; }
-  @media screen { body { max-width: 720px; margin: 24px auto; padding: 0 16px 48px; } .bar { margin: 18px 0; } .bar button { font: inherit; padding: 7px 14px; } }
-  @media print { .bar { display: none; } }
-</style></head><body>
-<div class="bar"><button onclick="window.print()">Print, or save as PDF</button></div>
+  // The sheet is written into the page, not into a new window: a phone blocks a
+  // window it did not ask for, and the sheet then looked like a dead button.
+  const sheet = $('sheetBody');
+  const view = $('sheetView');
+  if (!sheet || !view) {
+    toast('The revision sheet has nowhere to open.', 'error');
+    return;
+  }
+  sheet.innerHTML = `
 <h1>${esc(pack.course || 'Course')} — revision sheet</h1>
 <p class="meta">${esc(new Date().toLocaleDateString())} · made by Sage</p>
 <h2>How it behaves for you</h2>${traits}
@@ -2916,16 +2907,25 @@ ${quizzes ? `<h2>Quiz, with the reasoning</h2>${quizzes}` : ''}
 ${answers ? `<h2>Answers, with the reasoning</h2>${answers}` : ''}
 ${essays ? `<h2>Essays written</h2><ul>${essays}</ul>` : ''}
 ${sources ? `<h2>Material relied on</h2><ul>${sources}</ul>` : ''}
-<p class="foot">SAGE — Innotel Labs · innotel.us</p>
-</body></html>`;
+<p class="foot">SAGE — Innotel Labs · innotel.us</p>`;
+  view.hidden = false;
+  sheetOpenedFrom = document.activeElement;
+  $('btnSheetClose').onclick = closeSheet;
+  $('btnSheetPrint').onclick = () => window.print();
+  $('btnSheetClose').focus({ preventScroll: true });
+}
 
-  const sheet = window.open('', '_blank');
-  if (!sheet) {
-    toast('The browser blocked the sheet — allow pop-ups for this site.', 'error');
-    return;
+/* Close and Escape both give the page back, and the focus it had. */
+function closeSheet() {
+  const view = $('sheetView');
+  if (!view || view.hidden) return;
+  view.hidden = true;
+  const body = $('sheetBody');
+  if (body) body.innerHTML = '';
+  if (sheetOpenedFrom && typeof sheetOpenedFrom.focus === 'function') {
+    sheetOpenedFrom.focus({ preventScroll: true });
   }
-  sheet.document.write(html);
-  sheet.document.close();
+  sheetOpenedFrom = null;
 }
 
 /* Native shell has no same-origin server, so absolute calls go to the API host. */
@@ -3848,6 +3848,56 @@ async function writeEssay() {
   } finally {
     busy(button, false);
   }
+}
+
+/* ── saved essays ─────────────────────────────────────────── */
+/* An essay stays in the course it was written for. This list is how it comes back:
+   after a reload, after a sync, or weeks later, without writing it again. */
+function renderSavedEssays() {
+  const box = $('essaySaved');
+  if (!box) return;
+  const entries = Array.isArray(state.history?.essays) ? state.history.essays : [];
+  box.innerHTML = '';
+  if (!entries.length) {
+    box.innerHTML = '<p class="mini muted">No essay saved in this course yet. One appears here as soon as it is written.</p>';
+    return;
+  }
+  [...entries].reverse().forEach((entry) => {
+    const index = entries.indexOf(entry);
+    const when = entry.at ? new Date(entry.at).toLocaleString() : '';
+    const row = document.createElement('div');
+    row.className = 'memory-item';
+    row.innerHTML =
+      `<span>${escapeHtml(String(entry.question || 'Essay')).slice(0, 120)}` +
+      `${when ? ` <time class="mini muted">${escapeHtml(when)}</time>` : ''}</span>` +
+      `<button class="mini" data-essay="${index}">Open</button>` +
+      `<button class="x" data-forget-essay="${index}" title="Delete">✕</button>`;
+    box.appendChild(row);
+  });
+}
+
+/* Reading one back must not change it: the text opens as it was written. */
+function openSavedEssay(index) {
+  const entry = state.history?.essays?.[index];
+  if (!entry) {
+    renderSavedEssays();
+    return;
+  }
+  lastEssay = String(entry.answer || '');
+  $('essayOutput').innerHTML = md(lastEssay);
+  $('essayResult').hidden = false;
+  if (entry.question && !$('essayTopic').value.trim()) $('essayTopic').value = String(entry.question).slice(0, 300);
+  $('essayResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function forgetSavedEssay(index) {
+  if (!Array.isArray(state.history?.essays)) return;
+  if (!confirm('Delete this essay from the course?')) return;
+  state.history.essays.splice(index, 1);
+  persist();
+  renderSavedEssays();
+  renderPackStatus();
+  toast('Essay deleted.');
 }
 
 /* ── read tab ──────────────────────────────────────────────── */
@@ -5338,6 +5388,9 @@ function openTab(name) {
   if (document.activeElement?.classList?.contains('tab')) {
     document.getElementById(`tab-${name}`)?.focus({ preventScroll: true });
   }
+  // The list is redrawn on the way in, so an essay written on another device
+  // arrives through a sync without needing a reload.
+  if (name === 'essay') renderSavedEssays();
   resetContentScroll();
 }
 
@@ -6285,6 +6338,19 @@ function bind() {
     importPack(file);
   };
   $('btnRevision').onclick = revisionSheet;
+  if ($('btnSheetClose')) $('btnSheetClose').onclick = closeSheet;
+  if ($('btnSheetPrint')) $('btnSheetPrint').onclick = () => window.print();
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && $('sheetView') && !$('sheetView').hidden) closeSheet();
+  });
+  if ($('essaySaved')) {
+    $('essaySaved').addEventListener('click', (event) => {
+      const open = event.target.dataset?.essay;
+      if (open !== undefined) return openSavedEssay(Number(open));
+      const forget = event.target.dataset?.forgetEssay;
+      if (forget !== undefined) forgetSavedEssay(Number(forget));
+    });
+  }
   $('courseSelect').onchange = (event) => switchCourse(event.target.value);
   $('btnNewCourse').onclick = newCourse;
   if ($('btnNameCourse')) $('btnNameCourse').onclick = nameCourse;
@@ -6380,6 +6446,7 @@ $('agentName').textContent = state.persona.name;
 renderCourseUi();
 $('ttsToggle').checked = state.settings.tts;
 renderMemory();
+renderSavedEssays();
 hydrateFeeds();
 updateStatus();
 renderPackStatus();

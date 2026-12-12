@@ -11,6 +11,11 @@ name: iOS certificate cleanup
 # a scheduled dry run lists the stale certificates every morning and revokes none
 # of them, so the cap fills again between releases and the next archive fails.
 #
+# A certificate made in the last day is never revoked: a build may be signing with
+# it this minute, and taking it away mid-build is how build 110 first failed. Apple
+# issues a certificate for one year, so the expiry says how new it is — more than
+# 365 - min_age_days days still to run means it was made inside the window.
+#
 # Secrets used: ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY
 
 on:
@@ -32,6 +37,10 @@ on:
         description: 'Optional: revoke exactly these certificate ids, comma separated, whatever their type or age'
         type: string
         default: ''
+      min_age_days:
+        description: 'Leave alone any certificate made within this many days, so a build cannot lose its own certificate mid-run'
+        type: string
+        default: '1'
 
   schedule:
     - cron: '17 6 * * *'
@@ -70,10 +79,13 @@ jobs:
           KEEP: ${{ inputs.keep }}
           TYPES: ${{ inputs.types }}
           REVOKE_IDS: ${{ inputs.revoke_ids }}
+          # A scheduled run has no inputs, so the empty string falls back to the default.
+          MIN_AGE_DAYS: ${{ inputs.min_age_days }}
         run: |
           python3 - <<'PY'
           import json, os, sys, time, urllib.error, urllib.request
           from collections import defaultdict
+          from datetime import date
           import jwt
 
           key_id = os.environ['ASC_KEY_ID']
@@ -86,6 +98,11 @@ jobs:
           keep = max(0, int((os.environ.get('KEEP') or '1').strip()))
           types = os.environ.get('TYPES') or 'IOS_DISTRIBUTION,IOS_DEVELOPMENT,DEVELOPMENT'
           wanted = {t.strip().upper() for t in types.split(',') if t.strip()}
+          # Apple issues a certificate for one year, so a certificate with more than
+          # (365 - min_age_days) days still to run was made inside that window and is
+          # not touched: it may be signing a build right now.
+          fresh_days = max(0.0, float(os.environ.get('MIN_AGE_DAYS') or '1'))
+          LIFETIME_DAYS = 365
 
           with open(os.path.expanduser(f'~/.appstoreconnect/private_keys/AuthKey_{key_id}.p8')) as fh:
               key = fh.read()
@@ -112,20 +129,28 @@ jobs:
               print(f'listing certificates failed: {status} {payload}')
               sys.exit(1)
 
+          today = date.today()
           by_type = defaultdict(list)
           for item in payload.get('data', []):
               a = item.get('attributes', {})
+              expires = (a.get('expirationDate') or '')[:10]
+              try:
+                  days_left = (date.fromisoformat(expires) - today).days
+              except ValueError:
+                  days_left = 0
               by_type[a.get('certificateType', 'UNKNOWN')].append({
                   'id': item['id'],
                   'name': a.get('displayName') or a.get('name') or '(unnamed)',
-                  'expires': (a.get('expirationDate') or '')[:10],
+                  'expires': expires,
                   'serial': a.get('serialNumber') or '',
+                  'fresh': days_left > LIFETIME_DAYS - fresh_days,
               })
 
-          print(f"{'type':<22}{'expires':<12}{'serial':<12}id")
+          print(f"{'type':<22}{'expires':<12}{'serial':<12}{'note':<10}id")
           for ctype in sorted(by_type):
               for c in sorted(by_type[ctype], key=lambda c: c['expires'], reverse=True):
-                  print(f"{ctype:<22}{c['expires']:<12}{c['serial']:<12}{c['id']}")
+                  note = 'new' if c['fresh'] else ''
+                  print(f"{ctype:<22}{c['expires']:<12}{c['serial']:<12}{note:<10}{c['id']}")
 
           explicit = {i.strip() for i in os.environ.get('REVOKE_IDS', '').split(',') if i.strip()}
           by_id = {c['id']: (ctype, c) for ctype, items in by_type.items() for c in items}
@@ -137,10 +162,16 @@ jobs:
               print(f'named explicitly: {len(revoke)} certificate(s)')
           for ctype, items in ([] if explicit else by_type.items()):
               ordered = sorted(items, key=lambda c: c['expires'], reverse=True)
-              if ctype in wanted:
-                  revoke += [(ctype, c) for c in ordered[keep:]]
-              else:
+              if ctype not in wanted:
                   print(f'leaving {ctype} alone ({len(ordered)} held)')
+                  continue
+              for c in ordered[keep:]:
+                  # Never the newest, never one made inside the window: that one may be
+                  # signing the build that is running at this minute.
+                  if c['fresh']:
+                      print(f"  leaving {ctype} {c['serial']} alone: made within the last {fresh_days:g} day(s)")
+                      continue
+                  revoke.append((ctype, c))
 
           print(f'\n{"would revoke" if dry_run else "revoking"} {len(revoke)} certificate(s), keeping {keep} per type')
           failed = 0
