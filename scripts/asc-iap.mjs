@@ -2101,13 +2101,25 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
       const linked = profile.relationships?.bundleId?.data?.id;
       return !linked || linked === bundleIdId;
     };
+    const name = (profile) => String(profile.attributes?.name || '').trim().toLowerCase();
+    // Every row is printed: Apple refused a name as duplicated while this filter
+    // found nothing, and a filter that hides the rows it is about turns that into a
+    // hunt. The line says what is on the team, whatever it matched.
+    for (const profile of all) {
+      console.log(
+        `  profile · ${profile.attributes?.name || '(no name)'} · ` +
+          `${profile.attributes?.profileType || '?'} · ${profile.attributes?.profileState || 'ACTIVE'}`
+      );
+    }
+    // A trailing space or a different case is not a different profile to Apple, so
+    // the comparison is on the trimmed, lowercased name.
     const match =
-      usable.find((profile) => sameBundle(profile) && String(profile.attributes?.name || '') === wanted) ||
+      usable.find((profile) => sameBundle(profile) && name(profile) === wanted.toLowerCase()) ||
       usable.find(
         (profile) =>
           sameBundle(profile) &&
           String(profile.attributes?.profileType || '') === 'IOS_APP_STORE' &&
-          String(profile.attributes?.name || '').includes(identifier)
+          name(profile).includes(identifier.toLowerCase())
       ) ||
       null;
     if (match) {
@@ -2123,20 +2135,20 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
   const existing = await reuse();
   if (existing) return existing;
 
-  try {
-    const created = await call('POST', '/v1/profiles', {
+  const create = (profileName) =>
+    call('POST', '/v1/profiles', {
       data: {
         type: 'profiles',
-        attributes: {
-          name: `Sage App Store ${identifier}`,
-          profileType: 'IOS_APP_STORE',
-        },
+        attributes: { name: profileName, profileType: 'IOS_APP_STORE' },
         relationships: {
           bundleId: { data: { type: 'bundleIds', id: bundleIdId } },
           certificates: { data: [{ type: 'certificates', id: certificateId }] },
         },
       },
     });
+
+  try {
+    const created = await create(wanted);
     console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
     return created.data;
   } catch (error) {
@@ -2145,6 +2157,16 @@ async function ensureAppStoreProfile(bundleIdId, identifier, certificateId) {
     if (error.status === 409 || /409/.test(String(error.message))) {
       const raced = await reuse(' after a 409');
       if (raced) return raced;
+      // Apple conflicts on the name alone, and it counts profiles this list cannot
+      // reuse — a duplicate left by an older run is enough to refuse every build.
+      // A name with the minute in it cannot clash, so the build is not held up by a
+      // profile nobody can sign with.
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+      const renamed = `${wanted} ${stamp}`;
+      console.log(`  profile · ${wanted} is taken by a profile that cannot be reused; asking for ${renamed}`);
+      const created = await create(renamed);
+      console.log(`  profile · created ${created.data.attributes?.name} for ${identifier}`);
+      return created.data;
     }
     throw error;
   }

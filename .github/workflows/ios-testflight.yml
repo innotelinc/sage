@@ -20,6 +20,10 @@ on:
         description: CFBundleShortVersionString for this build — App Store Connect will not take a second build under a version already in review
         type: string
         default: '1.1'
+      build_number:
+        description: CFBundleVersion for this build; leave empty to use the run number. A failed run still spends its run number, so a rebuild of the same number is asked for here
+        type: string
+        default: ''
   push:
     tags:
       - 'ios-v*'
@@ -168,6 +172,7 @@ jobs:
       - name: Merge usage descriptions into Info.plist
         env:
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
+          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
         run: |
           PLIST=ios/App/App/Info.plist
           set_key() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null \
@@ -177,7 +182,7 @@ jobs:
           set_key NSPhotoLibraryUsageDescription "Sage can read a photo of a slide or handout you choose to share."
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${IOS_BUILD_NUMBER}" "$PLIST"
           # App Store Connect refuses a delivery whose extension version differs
           # from the app it ships inside, so this is written here and handed to
           # the extension below rather than left to two defaults.
@@ -196,7 +201,7 @@ jobs:
       - name: Add the screen-broadcast extension
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_BUILD_NUMBER: ${{ github.run_number }}
+          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
         run: |
           # An in-app recorder is suspended with the app, so the thing that keeps
@@ -279,6 +284,20 @@ jobs:
           APP=build/Sage.xcarchive/Products/Applications/App.app
           if [ -e "$APP/public/account.html" ]; then echo "account.html shipped in the archive"; exit 1; fi
           echo "no account page in the archive"
+
+      - name: Verify the archive carries this build's web files
+        run: |
+          # The archive is what TestFlight installs, so the page it loads is checked
+          # here rather than assumed from the checkout: a stale copy of the web
+          # folder would ship a build that cannot keep more than one lecture.
+          APP=build/Sage.xcarchive/Products/Applications/App.app
+          PUBLIC="$APP/public"
+          test -f "$PUBLIC/recordings.js" || { echo "recordings.js is not in the archive"; exit 1; }
+          grep -q "MAX_TOTAL_BYTES = 512" "$PUBLIC/recordings.js" || { echo "recordings.js holds the old budget"; exit 1; }
+          grep -q "takeStamp" "$PUBLIC/recordings.js" || { echo "recordings.js has no take naming"; exit 1; }
+          grep -q "sage-shell-v54" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v54"; exit 1; }
+          grep -q "app.js?v=5.1.6" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.1.6"; exit 1; }
+          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v54), index.html (app.js?v=5.1.6)"
 
       - name: Verify the extension is inside the app
         run: |
@@ -364,7 +383,7 @@ jobs:
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
           # The build number this run stamps, so the answer lands on the new build and
           # not on the last one Apple already listed under the same version.
-          IOS_BUILD_NUMBER: ${{ github.run_number }}
+          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
           COMPLIANCE: '1'
         run: node scripts/asc-iap.mjs
 
