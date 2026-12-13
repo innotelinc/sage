@@ -5,6 +5,7 @@
   "platform": "IOS",
   "version": "1.0",
   "build": "107",
+  "uploadedBuild": "121",
   "state": "WAITING_FOR_REVIEW",
   "listingDoc": "docs/store-submission-pack.md",
   "listingBlock": true,
