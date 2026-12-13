@@ -28,7 +28,9 @@ globalThis.fetch = async (url, init = {}) => {
   );
 };
 
-const runtime = { accessRequired: () => false, accessAccepted: () => false };
+// The sync gate has its own test (scripts/test-sync-keys.mjs); this one is about
+// what reaches the model, so the caller is let straight through.
+const runtime = { accessRequired: () => false, accessAccepted: () => false, authorise: () => true };
 const request = (text) =>
   handleRequest(
     new Request('http://localhost/api/chat', {

@@ -122,6 +122,10 @@ jobs:
       # gateway credits, so a made-up key has to fail here rather than spend.
       - name: Only a key the server issued may spend credits
         run: node scripts/test-sync-keys.mjs
+      # A speech model stops answering — rate limited, or refused by the key's
+      # allowlist — and nobody should have to find out which id still works.
+      - name: Transcription picks a model that answers
+        run: node scripts/test-transcribe-route.mjs
       # The analysis export is a document: a PDF whose objects are not where its
       # table says is a file no reader will open, and that has to fail here.
       - name: The analysis export is a readable document

@@ -276,8 +276,15 @@ for the key to turn server transcription back on — or give transcription a rou
 set, `/api/transcribe` uses `STT_BASE_URL`/`STT_MODEL` on that key instead of the gateway, so an audio-capable
 provider is enough even when the chat key reaches no audio model.
 
-On the deployed instance the route is `AI_TRANSCRIBE_MODEL=codex/transcribe` on the gateway: `/api/transcribe`
-answers 200 and the text, and no sidecar is needed for it. `deploy/stt` is the offline alternative — a Whisper
+On a deployed instance the route is the gateway: `/api/transcribe` answers the text and needs no sidecar.
+
+Which audio id it uses is decided per request, not per install. The server reads the audio ids the key may call
+and ranks them (`whisper-large-v3`, `gpt-4o-transcribe`, `gemini/*transcribe*`, `codex/transcribe`), then tries
+the best ones in order until one answers. A provider that has run out of accounts, or that the key's connection
+allowlist refuses, is passed over and the next id is tried; the model that answered is remembered for ten
+minutes and named in the reply. `AI_TRANSCRIBE_MODEL` sets only the first attempt — a pin cannot take
+transcription down, because the others are still tried. `/api/health` reports the model in use and whether it
+was chosen (`transcribeAuto`). The measured status of each route, taken on the estate key, is in the table above. `deploy/stt` is the offline alternative — a Whisper
 sidecar in the SAGE container: faster-whisper on CPU, int8, on `127.0.0.1:8881`, no provider key and no per-minute
 cost. Measured on the container's two cores with the same 5.6s clip, `Systran/faster-whisper-base.en` transcribed
 in 1.3s (5.3x realtime) and `Systran/faster-whisper-small` at 0.85x with identical text, so base.en is the default

@@ -38,6 +38,9 @@ export function resolveConfig(env = {}) {
     chatModel,
     visionModel: env.AI_VISION_MODEL || chatModel,
     transcribeModel: env.AI_TRANSCRIBE_MODEL || 'whisper-1',
+    // A pinned id is the first attempt, not a fence: an operator knows which model
+    // they want, but not that its provider will run out of accounts at 3 a.m.
+    transcribePinned: Boolean(env.AI_TRANSCRIBE_MODEL),
     // Audio does not always travel with chat: a gateway key can be minted with a
     // connection allowlist that reaches no audio model, and then transcription
     // answers 403 whatever the app does. These point transcription at a route
@@ -474,6 +477,36 @@ function pickFastModel(models) {
     .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
 }
 
+/* ── transcription model choice ────────────────────────────── */
+/* A gateway key lists every audio id it may call, and that list is longer than
+   the single id an install configures. One provider runs out of accounts — codex
+   answers "All accounts rate limited" — or the key's allowlist refuses a provider,
+   while another audio id on the same key is answering. So the pick is made here. */
+const AUDIO_ID = /(^|[-_/])(transcribe|whisper|stt|voxtral|mai-transcribe|speech-to-text)/i;
+
+/** Accuracy first, then speed: a lecture chunk wants both, in that order. */
+function rankAudioModel(id) {
+  const name = String(id || '').toLowerCase();
+  let score = 50;
+  if (/whisper-large-v3-turbo/.test(name)) score = 92;
+  else if (/whisper-large-v3|whisper-1/.test(name)) score = 90;
+  else if (/gpt-4o-mini-transcribe|gpt-4o-transcribe/.test(name)) score = 88;
+  else if (/mai-transcribe|voxtral/.test(name)) score = 80;
+  else if (/gemini.*transcribe/.test(name)) score = 78;
+  else if (/codex.*transcribe/.test(name)) score = 72;
+  // A live model streams; one chunk of a file pays for the socket it keeps.
+  if (/live/.test(name)) score -= 6;
+  return score;
+}
+
+function audioModelsFor(models) {
+  return (models || [])
+    .filter((id) => id && AUDIO_ID.test(id))
+    .map((id) => ({ id, score: rankAudioModel(id) }))
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .map((entry) => entry.id);
+}
+
 const modelCache = new Map();
 const MODEL_TTL_MS = 10 * 60_000;
 
@@ -494,7 +527,7 @@ async function modelsForKey(cfg) {
     const models = list.map((entry) => String((entry && (entry.id || entry.name)) || entry)).filter(Boolean);
     // Keep the model that last answered across a refresh: the list changes far
     // less often than the ranking's first guess turns out to be wrong.
-    modelCache.set(cacheKey, { models, at: Date.now(), preferred: hit ? hit.preferred : undefined });
+    modelCache.set(cacheKey, { ...hit, models, at: Date.now() });
     return models;
   } catch {
     return hit ? hit.models : [];
@@ -511,7 +544,7 @@ function credentialKey(cfg) {
 function rememberModel(cfg, id, tier) {
   const key = credentialKey(cfg);
   const entry = modelCache.get(key) || { models: [], at: Date.now() };
-  const field = tier === 'fast' ? 'preferredFast' : 'preferred';
+  const field = tier === 'fast' ? 'preferredFast' : tier === 'stt' ? 'preferredStt' : 'preferred';
   modelCache.set(key, { ...entry, [field]: id });
 }
 
@@ -552,24 +585,28 @@ function sttRoute(cfg) {
 }
 
 /**
- * One upload to the speech route, shared by the page's chunks and the broadcast
- * extension's. It answers `{ ok: true, text, model }` or `{ ok: false, status,
- * response }` so each caller decides what a failure means: the page shows it,
- * while the extension records a chunk with no text and keeps capturing.
+ * The speech models to try, best first: the one that last answered, then the
+ * pinned id, then the best audio ids this key lists, then the configured default.
+ * A chunk of a lecture waits for this, so the list is short and the winner is
+ * remembered for ten minutes.
  */
-async function transcribeUpstream(buffer, name, mime, cfg, language) {
-  const route = sttRoute(cfg);
-  if (!route.key) {
-    return {
-      ok: false,
-      status: 503,
-      response: json({ error: 'no_key', message: 'Transcription needs an API key — enter a gateway key in Settings.' }, 503),
-    };
-  }
+async function transcribeCandidates(cfg) {
+  const cached = modelCache.get(credentialKey(cfg)) || {};
+  const order = [cached.preferredStt, cfg.transcribeModel, ...audioModelsFor(await modelsForKey(cfg)).slice(0, 3)];
+  order.push('whisper-1');
+  return [...new Set(order.filter(Boolean))].slice(0, 4);
+}
 
+/**
+ * One upload to one speech model. `retry` says whether another id is worth
+ * trying: a provider that is rate limited, refuses this key's allowlist or does
+ * not serve the id will not answer for a second one, while the audio itself
+ * being unusable (400) and a bad key (401) will fail the same way everywhere.
+ */
+async function transcribeOnce(route, model, buffer, name, mime, language) {
   const outbound = new FormData();
   outbound.append('file', new Blob([buffer], { type: mime }), name);
-  outbound.append('model', route.model);
+  outbound.append('model', model);
   if (language) outbound.append('language', String(language));
 
   let upstream;
@@ -581,23 +618,77 @@ async function transcribeUpstream(buffer, name, mime, cfg, language) {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
-    return { ok: false, status: 502, response: json({ error: 'upstream_unreachable', message: error.message }, 502) };
+    return { ok: false, retry: true, status: 502, response: json({ error: 'upstream_unreachable', message: error.message }, 502) };
   }
 
   if (!upstream.ok) {
     const detail = await upstream.text().catch(() => '');
-    if (upstream.status === 401 || upstream.status === 403) {
-      return { ok: false, status: upstream.status, response: keyRejected(upstream.status, detail) };
+    if (upstream.status === 403) {
+      // The key's connection allowlist refused this provider. Another audio id on
+      // the same key can still answer, so this is not the key's fault.
+      return {
+        ok: false,
+        retry: true,
+        status: upstream.status,
+        response: json(
+          { error: 'model_refused', status: 403, model, message: `The gateway refused ${model} for this key (403). ${String(detail).slice(0, 300)}` },
+          502
+        ),
+      };
+    }
+    if (upstream.status === 401) {
+      return { ok: false, retry: false, status: upstream.status, response: keyRejected(upstream.status, detail) };
     }
     return {
       ok: false,
-      status: 502,
-      response: json({ error: 'upstream_error', message: `Transcription returned ${upstream.status}. ${String(detail).slice(0, 400)}` }, 502),
+      retry: upstream.status !== 400,
+      status: upstream.status,
+      response: json({ error: 'upstream_error', model, message: `Transcription returned ${upstream.status}. ${String(detail).slice(0, 400)}` }, 502),
     };
   }
 
   const data = await upstream.json().catch(() => ({}));
-  return { ok: true, text: String(data.text || '').trim(), model: route.model };
+  return { ok: true, text: String(data.text || '').trim(), model };
+}
+
+/**
+ * One upload to the speech route, shared by the page's chunks and the broadcast
+ * extension's. It answers `{ ok: true, text, model }` or `{ ok: false, status,
+ * response }` so each caller decides what a failure means: the page shows it,
+ * while the extension records a chunk with no text and keeps capturing.
+ *
+ * The model is chosen here rather than guessed by the operator: the first one
+ * that answers is the one used, and it is remembered. A key with a dedicated
+ * speech route of its own is left alone, because that route is the choice.
+ */
+async function transcribeUpstream(buffer, name, mime, cfg, language) {
+  const route = sttRoute(cfg);
+  if (!route.key) {
+    return {
+      ok: false,
+      status: 503,
+      response: json({ error: 'no_key', message: 'Transcription needs an API key — enter a gateway key in Settings.' }, 503),
+    };
+  }
+
+  const candidates = cfg.sttKey ? [route.model] : await transcribeCandidates(cfg);
+  let last = null;
+  for (const model of candidates) {
+    const out = await transcribeOnce(route, model, buffer, name, mime, language);
+    if (out.ok) {
+      if (!cfg.sttKey) rememberModel(cfg, model, 'stt');
+      return out;
+    }
+    last = out;
+    if (!out.retry) return out;
+  }
+  return (
+    last || {
+      ok: false,
+      status: 502,
+      response: json({ error: 'no_speech_model', message: 'No speech model answered for this key.' }, 502),
+    }
+  );
 }
 
 async function handleTranscribe(request, cfg) {
@@ -694,7 +785,8 @@ export async function handleRequest(request, env = {}, runtime = {}) {
       acceptsClientKey: true,
       chatModel: cfg.chatModel,
       visionModel: cfg.visionModel,
-      transcribeModel: cfg.transcribeModel,
+      transcribeModel: (modelCache.get(credentialKey(cfg)) || {}).preferredStt || cfg.transcribeModel,
+      transcribeAuto: !cfg.transcribePinned,
       // One copy per app: the key is made on the device, and the server never
       // holds an instance-wide code for anyone to type in.
       sync: 'app-key',
