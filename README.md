@@ -277,6 +277,9 @@ set, `/api/transcribe` uses `STT_BASE_URL`/`STT_MODEL` on that key instead of th
 provider is enough even when the chat key reaches no audio model.
 
 On a deployed instance the route is the gateway: `/api/transcribe` answers the text and needs no sidecar.
+The page sends 16 kHz mono PCM16 in a WAV container, not the container the phone records
+(mp4 on iOS, webm on Android), because the model that answers does not decode those without
+a converter the gateway does not carry — a compressed chunk fails every model on the key.
 
 Which audio id it uses is decided per request, not per install. The server reads the audio ids the key may call
 and ranks them (`whisper-large-v3`, `gpt-4o-transcribe`, `gemini/*transcribe*`, `codex/transcribe`), then tries

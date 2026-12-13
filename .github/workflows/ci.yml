@@ -115,6 +115,10 @@ jobs:
       # accepts is a rule to keep: malformed audio is refused rather than sent on.
       - name: A broadcast chunk is a container the route can read
         run: node scripts/test-wav.mjs
+      # The phone records mp4, and the gateway carries no converter: the page has
+      # to send PCM the model can read, or every chunk fails there.
+      - name: The page's microphone chunk is one the route accepts
+        run: node scripts/test-audio-chunk.mjs
       # A chunk becomes a note, or a counted drop. Neither may end the broadcast.
       - name: Broadcast audio lands as a note
         run: node scripts/test-broadcast-audio.mjs

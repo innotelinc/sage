@@ -178,6 +178,20 @@ same(res.status, 502, 'audio every model refuses is reported as an upstream erro
 same(calls.length, 1, 'a 400 does not fan out to four models');
 same(body.error, 'upstream_error', 'and it says where it failed');
 
+/* ── the reported reason is the first real one ────────────────── */
+// The list ends with the bare `whisper-1` default, which can only say "no
+// credentials for provider: openai". That answer hides why the audio was not
+// read, so the first failure that is not a refusal is the one a caller sees.
+calls = [];
+status = {};
+for (const entry of LIST) status[entry.id] = 403;
+status[GEMINI] = 500;
+status['whisper-1'] = 400;
+res = await transcribe({ AI_API_KEY: 'dark-audio-key-555555' });
+body = await res.json();
+same(res.status, 502, 'audio no model could read is an upstream error');
+same(body.model, GEMINI, 'the model named is the first that could not read it, not the default');
+
 /* ── a bad key is reported as a bad key ───────────────────────── */
 calls = [];
 status = {};

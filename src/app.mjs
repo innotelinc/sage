@@ -730,6 +730,7 @@ async function transcribeUpstream(buffer, name, mime, cfg, language) {
 
   const candidates = cfg.sttKey ? [route.model] : await transcribeCandidates(cfg);
   let last = null;
+  let first = null;
   for (const model of candidates) {
     const out = await transcribeOnce(route, model, buffer, name, mime, language);
     if (out.ok) {
@@ -739,10 +740,15 @@ async function transcribeUpstream(buffer, name, mime, cfg, language) {
     // Out of accounts, or refused by the key's allowlist: that provider is done
     // for this lecture, so the next chunk does not spend a request finding out.
     if (!cfg.sttKey && (out.status === 403 || out.status === 429)) rememberRefusal(cfg, model);
+    // The first failure that is not a refusal is the one worth reporting: the list
+    // ends with the bare `whisper-1` default, whose "no credentials for provider:
+    // openai" hides why the audio itself was not read.
+    if (!first && out.status !== 403 && out.status !== 429) first = out;
     last = out;
-    if (!out.retry) return out;
+    if (!out.retry) return first || out;
   }
   return (
+    first ||
     last || {
       ok: false,
       status: 502,

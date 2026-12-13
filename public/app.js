@@ -3,6 +3,7 @@
 
 import { enqueue, forget, queued, pendingLabel } from './pending.js';
 import { putPhotos, getPhotos, dropPhotos } from './pending-images.js';
+import { CHUNK_RATE, resampleTo, wavBlob } from './audio-chunk.js';
 import { cacheNote, cacheOnly, describeCache, hashDoc, planCache, reconcileDocs, stampDoc } from './library.js';
 import { audioFileName, forgetRecordings, loadRecordings, mergeTakes, saveRecording } from './recordings.js';
 import { describeCapture, describeReply, directionOf, languageTag, trapFocusIndex } from './a11y.js';
@@ -928,6 +929,8 @@ const cap = {
   listenWait: false,
   soundWatch: null,
   soundContext: null,
+  // One context for every chunk of a run: the page has a small budget of them.
+  audioContext: null,
   restarting: false,
   audioChunks: [],
   audioStart: 0,
@@ -1233,65 +1236,133 @@ function startRecognition(SR) {
   }
 }
 
-let transcribeBlocked = false;
 let dictationOff = false;
 
+/*
+ * One chunk on the server, and what a failure means.
+ *
+ * A failure is not permanent: the model that answers can be rate limited for a
+ * minute, so three failures in a row pause the uploads and then try again. Only a
+ * key the server refuses stops it, and that is reported as a key problem rather
+ * than as missing audio.
+ */
+const TRANSCRIBE_PAUSE_MS = 60_000;
+
+let transcribeFails = 0;
+let transcribePausedUntil = 0;
+// One upload at a time: the next chunk is being recorded while this one is read.
+let transcribeBusy = false;
+
 async function transcribeBlob(blob) {
-  if (transcribeBlocked) return;
+  if (transcribeBusy || Date.now() < transcribePausedUntil) return;
+  transcribeBusy = true;
   const form = new FormData();
-  form.append('audio', blob, 'chunk.webm');
+  form.append('audio', blob, 'chunk.wav');
   if (state.language) form.append('language', state.language.split(/[-_]/)[0]);
   try {
     const res = await api('/api/transcribe', { form });
+    transcribeFails = 0;
     if (res.text) pushTranscript(res.text, { source: 'whisper' });
   } catch (error) {
-    const message = String(error.message || '');
-    // A gateway key with no audio route should degrade once, not retry forever.
-    if (/40[13]|50[23]|allowlist|not available|no_key|no key/i.test(message)) {
-      transcribeBlocked = true;
-      showInterim('');
-      toast('No audio route on this key. Add STT_API_KEY on the server to transcribe here, or rely on Chrome’s dictation.', 'error');
+    const message = String(error.message || 'no answer');
+    transcribeFails += 1;
+    if (error.credential || /40[13]/.test(message)) {
+      toast(`Server transcription refused this key (${message}). Tap ⚙ to check it.`, 'error');
+      return;
+    }
+    if (transcribeFails >= 3) {
+      transcribePausedUntil = Date.now() + TRANSCRIBE_PAUSE_MS;
+      transcribeFails = 0;
+      toast(`Server transcription is not answering (${message}). Audio uploads resume in a minute.`, 'error');
     } else {
       toast(`Transcription failed: ${message}`, 'error');
     }
+  } finally {
+    transcribeBusy = false;
   }
 }
 
+/*
+ * One 12-second chunk of the microphone, as PCM in a WAV container.
+ *
+ * MediaRecorder hands back whatever container the shell records (mp4 on an
+ * iPhone), and the speech model that answers at the gateway cannot decode that
+ * without a converter it does not carry — which is why every chunk failed there.
+ * The microphone is read here instead and shaped the way the route can carry it.
+ * ScriptProcessor is old, but it is the one audio tap every WKWebView has.
+ */
 function startRecorder() {
   const stream = cap.captureStream || cap.micStream;
   if (!stream) return;
-  const mime = typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-    ? 'audio/webm;codecs=opus'
-    : '';
-  let rec;
+  // A source that has ended gives no audio: starting on it would only repeat a
+  // failure every chunk while the app waited for the next share.
+  if (!(stream.getAudioTracks?.() || []).some((track) => track.readyState === 'live')) return;
+  let ctx;
   try {
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) throw new Error('this build has no audio recorder');
+    if (!cap.audioContext || cap.audioContext.state === 'closed') cap.audioContext = new Ctx();
+    ctx = cap.audioContext;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   } catch (error) {
     toast(`Recorder unavailable: ${error.message}`, 'error');
     return;
   }
-  const chunks = [];
+  const source = ctx.createMediaStreamSource(stream);
+  const tap = ctx.createScriptProcessor(4096, 1, 1);
+  // A tap only ticks when it reaches the destination, so it runs through a silent gain.
+  const mute = ctx.createGain();
+  mute.gain.value = 0;
+  source.connect(tap);
+  tap.connect(mute);
+  mute.connect(ctx.destination);
   const chunkStart = Date.now();
   const runStart = cap.audioStart || chunkStart;
-  rec.ondataavailable = (event) => {
-    if (event.data && event.data.size) chunks.push(event.data);
-  };
-  rec.onstop = async () => {
+  const parts = [];
+  const limit = Math.round(ctx.sampleRate * 12);
+  let frames = 0;
+  let done = false;
+  let recorder = null;
+  const finish = async () => {
+    if (done) return;
+    done = true;
     clearTimeout(cap.recTimer);
-    const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+    if (recorder) recorder.state = 'inactive';
+    try {
+      tap.disconnect();
+      source.disconnect();
+      mute.disconnect();
+    } catch {
+      /* already gone */
+    }
+    const pcm = new Float32Array(parts.reduce((total, part) => total + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      pcm.set(part, at);
+      at += part.length;
+    }
+    const blob = wavBlob(resampleTo(pcm, ctx.sampleRate), CHUNK_RATE);
     // Only a lecture is kept. Another app's audio is read and then dropped: it is
     // not ours to store, and the point is the text, not a copy of the book.
     if (cap.keepRecordings) keepAudio(blob, chunkStart, runStart);
+    // The next chunk starts before this one is uploaded: waiting for the model to
+    // answer would leave a hole in the lecture every twelve seconds.
+    if (cap.listenOn) startRecorder();
     // A device share opened before playback is a silent track: sending it would
     // spend a request to learn that nothing was said, once every twelve seconds.
     if (blob.size > 3000 && (cap.keepRecordings || cap.heardSound)) await transcribeBlob(blob);
-    if (cap.listenOn && !transcribeBlocked) startRecorder();
   };
-  rec.start();
-  cap.recorder = rec;
-  cap.recTimer = setTimeout(() => {
-    if (rec.state === 'recording') rec.stop();
-  }, 12000);
+  tap.onaudioprocess = (event) => {
+    if (done) return;
+    parts.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    frames += event.inputBuffer.length;
+    if (frames >= limit) finish();
+  };
+  // stopListening() and a lost source both end the chunk through this shape.
+  recorder = { state: 'recording', stop: () => finish() };
+  cap.recorder = recorder;
+  // A track that goes quiet stops calling back; the timer is what still ends the chunk.
+  cap.recTimer = setTimeout(finish, 14000);
 }
 
 /* Listen reads one source at a time: the room, or another app's sound. */
@@ -1651,11 +1722,7 @@ async function startListening() {
   });
   const SR = IS_NATIVE || dictationOff ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SR) startRecognition(SR);
-  else if (transcribeBlocked) {
-    toast('No on-device dictation here, and no audio route on the server yet. Set STT_API_KEY on the server — or open SAGE in Chrome on Android or a desktop browser.', 'error');
-    stopListening();
-    return;
-  } else startRecorder();
+  else startRecorder();
   if (!cap.noteTimer) {
     cap.noteTimer = setInterval(flushTranscript, Math.max(8, state.settings.noteIntervalSec) * 1000);
   }
@@ -1705,6 +1772,12 @@ function stopListening() {
     /* ignore */
   }
   cap.recorder = null;
+  try {
+    cap.audioContext?.close?.();
+  } catch {
+    /* already closed */
+  }
+  cap.audioContext = null;
   cap.micStream?.getTracks().forEach((t) => t.stop());
   cap.micStream = null;
   cap.deviceStream?.getTracks().forEach((t) => t.stop());
