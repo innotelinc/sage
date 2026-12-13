@@ -109,6 +109,12 @@ docker build -t sage .
 docker run -d --name sage -p 8787:8787 --env-file .env sage
 ```
 
+A build pulls `node:24-alpine` from Docker Hub; from an address Hub is rate-limiting,
+the build stops at the `FROM` line with `429 Too Many Requests`. Run
+`deploy/preload-base-images.sh` first to copy that image from the estate's
+pull-through registry into the local daemon, or name another base image with
+`--build-arg NODE_IMAGE=…`. [deploy/coolify.md](deploy/coolify.md) has both.
+
 Your key is passed in at runtime from `.env`; `.dockerignore` keeps `.env`, `.git` and local state out of the
 image, so a built image is safe to share. Every setting is an ordinary environment variable: `AI_BASE_URL`,
 `AI_API_KEY` (the OmniRoute key; `OPENAI_API_KEY` is still read as a fallback), `AI_CHAT_MODEL`,
@@ -309,6 +315,8 @@ app can start and show what a session costs before anything is saved. A request 
 and typing 43 characters is not enough to run up a bill. The two exceptions are a caller that sends its own gateway
 key in `x-ai-key` (it pays for its own turn) and a build older than the issuing route, while
 `SAGE_SYNC_LEGACY=1` is set. Issued keys are listed in `sync-keys.json` under `SAGE_DATA_DIR`.
+`GET /api/health` reports the switch as `syncLegacy`, so the gate can be read
+from outside: `true` means a device-made key can spend credits.
 
 ## Privacy
 

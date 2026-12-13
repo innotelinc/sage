@@ -62,10 +62,43 @@ Copy the values you use now from `.env.example`. The ones that matter:
 - `SAGE_SYNC_LEGACY=1` only while a build older than `POST /api/sync/register`
   is in use; those builds mint the sync key on the device and cannot ask for one.
   Leave it unset and only a key this server issued can spend credits.
+  `GET /api/health` reports it as `syncLegacy`: `true` means that window is open.
 - Stripe values only if subscriptions are switched on.
 
 There is no access code. Each app makes its own sync key, and the routes that
 spend gateway credits ask for it.
+
+## When a build stops at the FROM line
+
+A build pulls `node:24-alpine` from Docker Hub. From an address Hub is limiting,
+the deploy stops in about fifteen seconds with
+
+```
+unexpected status from HEAD request to https://registry-1.docker.io/v2/library/node/manifests/24-alpine: 429 Too Many Requests
+```
+
+Nothing in the app is wrong and a rebuild will not help. The estate's pull-through
+registry (`192.168.1.79:5000`) already holds the image. On the host that runs the
+Docker daemon Coolify builds with:
+
+```bash
+deploy/preload-base-images.sh
+```
+
+That copies `node:24-alpine` from the registry into the local daemon (it needs
+`skopeo`). A build uses an image the daemon already has, so the next deploy asks
+Hub for nothing and starts building. `NODE_TAG` picks another tag and
+`SAGE_BASE_REGISTRY` another registry.
+
+Where the daemon can pull that registry itself, the Dockerfile takes the name
+directly, and no preload is needed:
+
+```bash
+docker build --build-arg NODE_IMAGE=192.168.1.79:5000/library/node:24-alpine -t sage .
+```
+
+The Dockerfile has no `# syntax` line, so there is no second image from Hub to
+fail on.
 
 ## 3. GitHub settings
 

@@ -133,6 +133,16 @@ function appKeyOf(request) {
 }
 
 /**
+ * The rollout switch behind SAGE_SYNC_LEGACY. A build made before this server
+ * issued keys mints one on the device and cannot ask for one, so that build keeps
+ * working only while this is on. `GET /api/health` reports it, because "is the
+ * gate open?" should be answerable from outside rather than from the panel.
+ */
+function syncLegacyOpen(env) {
+  return String(env.SAGE_SYNC_LEGACY ?? '') === '1';
+}
+
+/**
  * Everything past the free endpoints can spend gateway credits: a chat turn, a
  * transcription, a bought session, a relay frame. The caller proves it is the app
  * by sending a sync key this server issued, so the address alone — and a key made
@@ -151,7 +161,7 @@ async function allowedToSpend(request, runtime, cfg, env) {
   // Builds made before this server issued keys mint one on the device and cannot
   // ask for one. The operator keeps them working only while this is on, which is
   // the window between a release and the build that registers.
-  return String(env.SAGE_SYNC_LEGACY || '') === '1';
+  return syncLegacyOpen(env);
 }
 
 /** The address a request came from, as far as the proxy chain in front knows. */
@@ -688,6 +698,9 @@ export async function handleRequest(request, env = {}, runtime = {}) {
       // One copy per app: the key is made on the device, and the server never
       // holds an instance-wide code for anyone to type in.
       sync: 'app-key',
+      // True while a device-made key can spend these credits: the rollout window
+      // between a release and the build that registers for a key.
+      syncLegacy: syncLegacyOpen(env),
       modes: Object.keys(MODES),
     });
   }

@@ -69,6 +69,13 @@ same(res.status, 400, 'SAGE_SYNC_LEGACY=1 keeps a device-made key working during
 res = await transcribe({ 'x-sage-sync': MADE_UP }, { ...env, SAGE_SYNC_LEGACY: '0' });
 same(res.status, 401, 'and any other value of it is strict');
 
+/* ── the switch is readable from outside ──────────────────────── */
+const health = async (environment) =>
+  (await handleRequest(new Request('http://localhost/api/health'), environment, {})).json();
+same((await health(env)).syncLegacy, false, 'health says the gate is closed when the switch is unset');
+same((await health({ ...env, SAGE_SYNC_LEGACY: '1' })).syncLegacy, true, 'and open while it is 1');
+same((await health({ ...env, SAGE_SYNC_LEGACY: '0' })).syncLegacy, false, 'a 0 reads as closed, not open');
+
 /* ── the list outlives the process ────────────────────────────── */
 const stored = JSON.parse(await readFile(path.join(dir, 'sync-keys.json'), 'utf8'));
 ok(stored.keys[key], 'the issued key is written to sync-keys.json beside the workspaces');

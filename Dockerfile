@@ -1,7 +1,17 @@
-# syntax=docker/dockerfile:1
 # SAGE — course-taking agent by Innotel Labs (https://innotel.us)
 # No runtime dependencies: the image is Node plus the source, nothing to npm install.
-FROM node:24-alpine
+#
+# There is no `# syntax` line: this file uses nothing the builder does not already
+# have, so a build fetches one image rather than two, and a Docker Hub rate limit
+# has only one place to stop it.
+#
+# The base image is a build arg so a host that cannot reach Hub can name the same
+# image on the estate's pull-through registry instead:
+#   docker build --build-arg NODE_IMAGE=192.168.1.79:5000/library/node:24-alpine .
+# Where the daemon cannot pull that registry, load the image into it first with
+# deploy/preload-base-images.sh: a build uses an image it already has.
+ARG NODE_IMAGE=node:24-alpine
+FROM ${NODE_IMAGE}
 
 ENV NODE_ENV=production \
     PORT=8787
