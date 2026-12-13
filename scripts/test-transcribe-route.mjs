@@ -112,7 +112,41 @@ health = await (await handleRequest(new Request('http://localhost/api/health'), 
 same(health.transcribeModel, GEMINI, 'health names the remembered model');
 same(health.transcribeAuto, true, 'and says the model was chosen here');
 
+/* ── a provider the gateway has no credential for falls over ────── */
+calls = [];
+const unserved = '{"error":{"message":"No credentials for provider: openai. The catalog also lists this model as openrouter/openai/whisper-1"}}';
+const realStatus = status;
+globalThis.fetch = async (url, init = {}) => {
+  const target = String(url);
+  if (target.endsWith('/models')) {
+    return new Response(JSON.stringify({ data: LIST }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  const model = String(init.body.get('model') || '');
+  calls.push(model);
+  if (model === GEMINI) return new Response(JSON.stringify({ text: 'from gemini' }), { status: 200 });
+  return new Response(unserved, { status: 400 });
+};
+res = await transcribe({ AI_API_KEY: 'unserved-key-333333' });
+body = await res.json();
+same(res.status, 200, 'a provider the gateway has no credential for falls over to one it has');
+same(body.model, GEMINI, 'and the answer names the model that served it');
+ok(calls.length > 1, 'a 400 that names a missing provider did not end the attempt');
+ok(calls[calls.length - 1] === GEMINI, 'the last id tried is the one that answered');
+status = realStatus;
+
+
 /* ── audio that no model can read is reported once ─────────────── */
+globalThis.fetch = async (url, init = {}) => {
+  const target = String(url);
+  if (target.endsWith('/models')) {
+    return new Response(JSON.stringify({ data: LIST }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  const model = String(init.body.get('model') || '');
+  calls.push(model);
+  const code = status[model] || 200;
+  if (code !== 200) return new Response(JSON.stringify({ error: { message: 'cannot read this audio' } }), { status: code });
+  return new Response(JSON.stringify({ text: answer }), { status: 200 });
+};
 calls = [];
 status = {};
 for (const entry of LIST) status[entry.id] = 400;

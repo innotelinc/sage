@@ -592,8 +592,9 @@ function sttRoute(cfg) {
  */
 async function transcribeCandidates(cfg) {
   const cached = modelCache.get(credentialKey(cfg)) || {};
-  const order = [cached.preferredStt, cfg.transcribeModel, ...audioModelsFor(await modelsForKey(cfg)).slice(0, 3)];
-  order.push('whisper-1');
+  const order = [cached.preferredStt, cfg.transcribePinned ? cfg.transcribeModel : ''];
+  order.push(...audioModelsFor(await modelsForKey(cfg)).slice(0, 3));
+  order.push(cfg.transcribeModel, 'whisper-1');
   return [...new Set(order.filter(Boolean))].slice(0, 4);
 }
 
@@ -639,9 +640,13 @@ async function transcribeOnce(route, model, buffer, name, mime, language) {
     if (upstream.status === 401) {
       return { ok: false, retry: false, status: upstream.status, response: keyRejected(upstream.status, detail) };
     }
+    // A 400 is not always the audio. The gateway answers 400 with "No credentials
+    // for provider: openai" for the bare `whisper-1` this repository still
+    // defaults to, and lists the ids it can serve instead; another id answers.
+    const unserved = /no credentials for provider|catalog also lists|unknown model|model[^.]*not found|unsupported (model|provider)/i.test(detail);
     return {
       ok: false,
-      retry: upstream.status !== 400,
+      retry: upstream.status === 400 ? unserved : true,
       status: upstream.status,
       response: json({ error: 'upstream_error', model, message: `Transcription returned ${upstream.status}. ${String(detail).slice(0, 400)}` }, 502),
     };
