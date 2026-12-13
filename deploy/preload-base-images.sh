@@ -21,6 +21,9 @@ set -eu
 
 registry="${SAGE_BASE_REGISTRY:-192.168.1.79:5000}"
 tag="${NODE_TAG:-24-alpine}"
+work="$(mktemp -d)"
+tar="$work/image.tar"
+trap 'rm -rf "$work"' EXIT
 
 command -v skopeo >/dev/null 2>&1 || {
   echo "preload-base-images: skopeo is not installed (apt-get install skopeo)" >&2
@@ -31,17 +34,31 @@ docker info >/dev/null 2>&1 || {
   exit 1
 }
 
-# The pull-through cache answers both names; try the namespaced one first.
+# Copy to an archive and load it, rather than copying straight into the daemon:
+# skopeo carries its own Docker client, and its API version can be older than the
+# engine accepts ("client version 1.41 is too old. Minimum supported API version
+# is 1.44"). `docker load` is the engine's own client, so it cannot disagree.
 copy() {
-  skopeo copy --src-tls-verify=false "docker://$1" "docker-daemon:node:$tag" && return 0
-  return 1
+  skopeo copy --quiet --src-tls-verify=false "docker://$1" "docker-archive:$tar" >/dev/null
 }
 
 echo "preload-base-images: $registry node:$tag -> local daemon"
-copy "$registry/library/node:$tag" || copy "$registry/node:$tag" || {
-  echo "preload-base-images: the registry has no node:$tag under $registry" >&2
+# The pull-through cache answers the namespaced name; try the short one after it.
+if copy "$registry/library/node:$tag" || copy "$registry/node:$tag"; then
+  docker load -i "$tar" >/dev/null
+else
+  echo "preload-base-images: $registry has no node:$tag (tried library/node:$tag and node:$tag)" >&2
   exit 1
-}
+fi
+
+# An archive keeps the name it was copied from, so give the image the plain name
+# the Dockerfile asks for.
+for name in "$registry/library/node:$tag" "$registry/node:$tag"; do
+  if docker image inspect "$name" >/dev/null 2>&1; then
+    docker tag "$name" "node:$tag"
+    break
+  fi
+done
 
 docker image inspect "node:$tag" >/dev/null
 echo "preload-base-images: node:$tag is in the daemon; a build here uses it and asks Docker Hub for nothing"
