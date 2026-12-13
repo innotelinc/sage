@@ -39,10 +39,12 @@ jobs:
         with:
           node-version: '22'
 
-      # Apple compares build numbers between uploads of the same app, and a workflow's
-      # run number starts again from 1: an input wins, then an ios-v<number> tag, and
-      # with neither the number recorded in store.json is used. That way a build can be
-      # started from a push alone, and never repeats a number already taken.
+      # Apple compares build numbers between uploads of the same app: a number already
+      # taken is refused. An input wins, then an ios-v<number> tag. With neither, the
+      # higher of store.json's build + 1 and this run's number is used, so a build can
+      # be started from a push alone and no number is spent twice. store.json holds the
+      # build that was submitted, not the newest one uploaded, which is why the run
+      # number is compared with it rather than trusted alone.
       - name: Choose the build number
         id: build
         run: |
@@ -56,7 +58,8 @@ jobs:
           case "$want" in ''|*[!0-9]*) want="" ;; esac
           if [ -z "$want" ] || [ "$want" -le "$recorded" ]; then
             want=$((recorded + 1))
-            echo "no usable number was asked for; store.json has $recorded, so this build is $want"
+            if [ "${GITHUB_RUN_NUMBER:-0}" -gt "$want" ]; then want="$GITHUB_RUN_NUMBER"; fi
+            echo "no usable number was asked for; store.json has $recorded and this is run $GITHUB_RUN_NUMBER, so this build is $want"
           fi
           echo "build_number=$want" >> "$GITHUB_OUTPUT"
           echo "this build is $want (store.json has $recorded)"
