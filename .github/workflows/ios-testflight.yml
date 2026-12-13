@@ -324,16 +324,16 @@ jobs:
           test -f "$PUBLIC/recordings.js" || { echo "recordings.js is not in the archive"; exit 1; }
           grep -q "MAX_TOTAL_BYTES = 512" "$PUBLIC/recordings.js" || { echo "recordings.js holds the old budget"; exit 1; }
           grep -q "takeStamp" "$PUBLIC/recordings.js" || { echo "recordings.js has no take naming"; exit 1; }
-          grep -q "sage-shell-v60" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v60"; exit 1; }
+          grep -q "sage-shell-v61" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v61"; exit 1; }
           grep -q "styles.css?v=4.9.9" "$PUBLIC/index.html" || { echo "index.html does not load styles.css?v=4.9.9"; exit 1; }
           grep -q 'Shrinks into the room the banner leaves' "$PUBLIC/styles.css" || { echo "the shell does not shrink under the banner"; exit 1; }
           grep -q 'min-height: calc(44px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the sheet bar does not clear the island"; exit 1; }
           grep -q 'calc(20px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the citation panel does not clear the island"; exit 1; }
           grep -q 'inset-block: calc(var(--safe-t) + var(--s3)) auto' "$PUBLIC/styles.css" || { echo "the profile dialog does not clear the island"; exit 1; }
-          grep -q "app.js?v=5.1.9" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.1.9"; exit 1; }
+          grep -q "app.js?v=5.2.0" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.2.0"; exit 1; }
           grep -q "essaySaved" "$PUBLIC/index.html" || { echo "index.html has no saved-essay list"; exit 1; }
           grep -q "sheetView" "$PUBLIC/index.html" || { echo "index.html has no in-page revision sheet"; exit 1; }
-          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v60), index.html (app.js?v=5.1.9, styles.css?v=4.9.9), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
+          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v61), index.html (app.js?v=5.2.0, styles.css?v=4.9.9), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
 
       - name: Verify the extension is inside the app
         run: |

@@ -260,14 +260,27 @@ try {
     chatNoKey.status === 401 && chatNoKeyBody.error === 'no_sync_key',
     `${chatNoKey.status} ${chatNoKeyBody.error}`,
   );
-  const chatKey = await fetch(`${ORIGIN}/api/chat`, {
+  // A key typed by hand is not a key: the server has to have issued it.
+  const madeUp = await fetch(`${ORIGIN}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-sage-sync': SYNC_KEY },
     body: '{"mode":"note","text":"hi"}',
   });
+  const madeUpBody = await madeUp.json().catch(() => ({}));
+  check(
+    'a sync key the server did not issue is refused',
+    madeUp.status === 401 && madeUpBody.error === 'unknown_key',
+    `${madeUp.status} ${madeUpBody.error}`,
+  );
+  const issued = await (await fetch(`${ORIGIN}/api/sync/register`, { method: 'POST' })).json();
+  const chatKey = await fetch(`${ORIGIN}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-sage-sync': issued.key },
+    body: '{"mode":"note","text":"hi"}',
+  });
   const chatKeyBody = await chatKey.json().catch(() => ({}));
   check(
-    'the app key reaches the chat route',
+    'an issued key reaches the chat route',
     chatKey.status !== 401 && chatKeyBody.error !== 'no_sync_key',
     `status=${chatKey.status}`,
   );

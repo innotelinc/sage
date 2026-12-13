@@ -118,6 +118,10 @@ jobs:
       # A chunk becomes a note, or a counted drop. Neither may end the broadcast.
       - name: Broadcast audio lands as a note
         run: node scripts/test-broadcast-audio.mjs
+      # The sync key is the only thing between a stranger and this instance's
+      # gateway credits, so a made-up key has to fail here rather than spend.
+      - name: Only a key the server issued may spend credits
+        run: node scripts/test-sync-keys.mjs
       # The analysis export is a document: a PDF whose objects are not where its
       # table says is a file no reader will open, and that has to fail here.
       - name: The analysis export is a readable document

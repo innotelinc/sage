@@ -1,7 +1,7 @@
 /**
  * The workspace on the server, keyed by the app's own sync key.
  *
- * There is no access code and no instance-wide secret: a device makes a key on
+ * There is no access code and no instance-wide secret: the server issues a key on
  * first run and every device that holds the same key sees the same workspace.
  * The handler is exercised directly with a temporary data directory.
  */
@@ -139,8 +139,14 @@ same(res.status, 401, 'the old access-code header does not reach chat');
 res = await chat({ 'x-sage-sync': 'short' });
 same(res.status, 401, 'a key that is not the app\u2019s shape is refused');
 
+// The key has to be one this server issued: a well-formed key typed by hand is
+// exactly what the gate exists to refuse. The issuing route has its own test
+// (scripts/test-sync-keys.mjs), so this one only holds the refusal.
 res = await chat({ 'x-sage-sync': SYNC });
-ok(res.status !== 401, 'the app key gets past the gate');
+same(res.status, 401, 'a key this server did not issue is refused');
+same((await res.json()).error, 'unknown_key', 'and is named as not issued here');
+
+
 
 res = await handleRequest(new Request('http://localhost/api/health'), {}, {});
 same(res.status, 200, 'health stays open to anyone');

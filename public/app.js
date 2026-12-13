@@ -325,26 +325,44 @@ const SYNC_DEBOUNCE_MS = 3500;
 const SYNC_LINK_HOST = 'https://sage.innotel.tech';
 const sync = { state: 'idle', rev: '', at: '', storedBy: '', message: '', timer: null, dirty: false };
 
-/** A fresh key: 32 random bytes as base64url, 43 characters with no padding. */
-function makeSyncKey() {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  let text = '';
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
+/** The shape the server issues and this device stores: 43 url-safe characters. */
 function validSyncKey(value) {
   return /^[A-Za-z0-9_-]{43}$/.test(String(value || '').trim());
 }
 
-/** A device that has never made a key makes one now; an older save keeps its own. */
-function ensureSyncKey() {
-  if (!validSyncKey(state.settings.syncKey)) {
-    state.settings.syncKey = makeSyncKey();
-    persist();
+/* The key belongs to the server, not to this device: the gate refuses a key it
+   never issued, because a key made up here could spend the instance's credits.
+   A device that has no key asks for one, and keeps what it is given. */
+let syncKeyRequest = null;
+async function syncKeyReady() {
+  const saved = String(state.settings.syncKey || '').trim();
+  if (validSyncKey(saved)) return saved;
+  if (!syncKeyRequest) {
+    syncKeyRequest = (async () => {
+      try {
+        const res = await fetch(apiUrl('/api/sync/register'), { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && validSyncKey(data.key)) {
+          state.settings.syncKey = String(data.key);
+          persist();
+          return state.settings.syncKey;
+        }
+      } catch {
+        /* offline: the next call asks again */
+      }
+      syncKeyRequest = null;
+      return '';
+    })();
   }
-  return state.settings.syncKey;
+  return syncKeyRequest;
+}
+
+/** The key this device was issued, or '' while that request is in flight. */
+function ensureSyncKey() {
+  const saved = String(state.settings.syncKey || '').trim();
+  if (validSyncKey(saved)) return saved;
+  syncKeyReady();
+  return '';
 }
 
 /* A deployment made before the sync key existed does not name x-sage-sync in its
@@ -479,7 +497,7 @@ function adoptWorkspace(workspace, savedAt) {
 async function pushWorkspace(announce = false, depth = 0) {
   const snapshot = workspaceSnapshot();
   const headers = { 'content-type': 'application/json' };
-  headers['x-sage-sync'] = ensureSyncKey();
+  headers['x-sage-sync'] = await syncKeyReady();
   const res = await sageFetch(apiUrl('/api/workspace'), {
     method: 'PUT',
     headers,
@@ -694,7 +712,8 @@ function scrollFeed(el) {
 /* ── api ───────────────────────────────────────────────────── */
 async function api(path, options = {}) {
   const headers = {};
-  headers['x-sage-sync'] = ensureSyncKey();
+  const syncKey = await syncKeyReady();
+  if (syncKey) headers['x-sage-sync'] = syncKey;
   // A call that cannot use the key does not send it: the workspace and the health
   // check answer on the server's own identity, so launching the app never asks
   // the gateway about a key the person did not just enter.
@@ -716,6 +735,16 @@ async function api(path, options = {}) {
   }
   const data = await res.json().catch(() => ({ error: 'bad_response', message: `HTTP ${res.status}` }));
   if (!res.ok) {
+    // A key this server did not issue is replaced once and the call is tried
+    // again: the workspace follows the key, so keeping a dead one helps nobody.
+    // One retry only, so a server that refuses every key cannot start a loop.
+    if (res.status === 401 && !options.retried && (data.error === 'unknown_key' || data.error === 'no_sync_key')) {
+      state.settings.syncKey = '';
+      persist();
+      syncKeyRequest = null;
+      const fresh = await syncKeyReady();
+      if (fresh) return api(path, { ...options, retried: true });
+    }
     const failure = new Error(data.message || `HTTP ${res.status}`);
     if (res.status === 401 && !options.quiet) {
       // A 401 can arrive from a background timer at the exact moment the app
@@ -3031,7 +3060,7 @@ let currentAudio = null;
 async function speakLocal(text) {
   try {
     const headers = { 'content-type': 'application/json' };
-    headers['x-sage-sync'] = ensureSyncKey();
+    headers['x-sage-sync'] = await syncKeyReady();
     const res = await sageFetch(apiUrl('/api/tts'), {
       method: 'POST',
       headers,
@@ -6477,7 +6506,15 @@ function bind() {
   if ($('btnSyncNew')) {
     $('btnSyncNew').onclick = async () => {
       if (!confirm('Make a new sync key? Devices with the old link stop sharing until you give them the new one.')) return;
-      state.settings.syncKey = makeSyncKey();
+      // A new key is asked for, not invented here: the server refuses one it did
+      // not issue, so a made-up key would leave this device with no workspace.
+      state.settings.syncKey = '';
+      syncKeyRequest = null;
+      state.settings.syncKey = await syncKeyReady();
+      if (!state.settings.syncKey) {
+        toast('Could not get a new sync key from the server.', 'error');
+        return;
+      }
       sync.rev = '';
       sync.dirty = true;
       persist();

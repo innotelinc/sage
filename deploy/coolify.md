@@ -59,6 +59,9 @@ Copy the values you use now from `.env.example`. The ones that matter:
   `SAGE_ADMIN_SECRET`, `SAGE_ADMIN_EMAILS` — the `/admin` sign-in. Register the
   redirect URI `https://sage.innotel.tech/admin/callback` in Authentik.
 - `APP_ORIGIN=https://sage.innotel.tech`.
+- `SAGE_SYNC_LEGACY=1` only while a build older than `POST /api/sync/register`
+  is in use; those builds mint the sync key on the device and cannot ask for one.
+  Leave it unset and only a key this server issued can spend credits.
 - Stripe values only if subscriptions are switched on.
 
 There is no access code. Each app makes its own sync key, and the routes that

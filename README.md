@@ -296,7 +296,8 @@ instance's model routing and a seven-day tally of the calls it answered.
 
 ### Sync between devices and the web
 
-Every install makes a sync key on first run, and the courses it saves are kept on the server under that key. To use
+The server issues a sync key on first run (`POST /api/sync/register`), and the courses the app saves are kept on the
+server under that key. To use
 the same courses somewhere else, open **Settings → Sync this device**, copy the link, and open it on the other device
 — the same page at `https://sage.innotel.tech` works like the phone, and a device that opens the link adopts that
 key. A new key starts an empty workspace; the old one is left untouched on the server.
@@ -304,7 +305,10 @@ key. A new key starts an empty workspace; the old one is left untouched on the s
 A sync key is also what lets the app spend the instance's gateway credits: a chat turn, a transcription, a bought
 session and a relay frame all need the `x-sage-sync` header. Health, the price list and the catalog stay open, so the
 app can start and show what a session costs before anything is saved. A request without a key is answered 401
-`no_sync_key`, so finding the address is not enough to run up a bill.
+`no_sync_key`, and one carrying a key this server never issued is answered 401 `unknown_key`, so finding the address
+and typing 43 characters is not enough to run up a bill. The two exceptions are a caller that sends its own gateway
+key in `x-ai-key` (it pays for its own turn) and a build older than the issuing route, while
+`SAGE_SYNC_LEGACY=1` is set. Issued keys are listed in `sync-keys.json` under `SAGE_DATA_DIR`.
 
 ## Privacy
 

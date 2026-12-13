@@ -15,6 +15,7 @@ import { handleSources } from './sources.mjs';
 import { buildReader, findSections } from './reader.mjs';
 import { publicPlans } from './plans.mjs';
 import { synthesize, ttsConfig } from './tts.mjs';
+import { issueSyncKey, isIssuedSyncKey } from './sync-keys.mjs';
 
 const MAX_IMAGES = 6;
 const MAX_TEXT = 24000;
@@ -125,7 +126,7 @@ function isDataImage(value) {
  * session and share routes take their identity from the sync key the app made.
  */
 
-/** The app's own sync key, when the request carries a well-formed one. */
+/** A sync key of the right shape. Whether this server issued it is decided below. */
 function appKeyOf(request) {
   const key = String(request.headers.get('x-sage-sync') || '').trim();
   return /^[A-Za-z0-9_-]{20,200}$/.test(key) ? key : '';
@@ -134,12 +135,23 @@ function appKeyOf(request) {
 /**
  * Everything past the free endpoints can spend gateway credits: a chat turn, a
  * transcription, a bought session, a relay frame. The caller proves it is the app
- * by sending the sync key the app made on the device, so the address alone is not
- * enough to run up a bill. A SaaS instance answers for itself instead.
+ * by sending a sync key this server issued, so the address alone — and a key made
+ * up on the device — is not enough to run up a bill. A SaaS instance answers for
+ * itself instead.
  */
-function allowedToSpend(request, runtime, cfg) {
+async function allowedToSpend(request, runtime, cfg, env) {
   if (typeof runtime.authorise === 'function' && runtime.authorise(request, cfg) === true) return true;
-  return Boolean(appKeyOf(request));
+  const key = appKeyOf(request);
+  if (!key) return false;
+  if (await isIssuedSyncKey(key, env)) return true;
+  // A caller that brings a gateway key of its own pays for that turn, so the sync
+  // key is only a name for a workspace there. One this server never issued still
+  // cannot spend our credits.
+  if (String(request.headers.get('x-ai-key') || '').trim()) return true;
+  // Builds made before this server issued keys mint one on the device and cannot
+  // ask for one. The operator keeps them working only while this is on, which is
+  // the window between a release and the build that registers.
+  return String(env.SAGE_SYNC_LEGACY || '') === '1';
 }
 
 /** The address a request came from, as far as the proxy chain in front knows. */
@@ -686,6 +698,14 @@ export async function handleRequest(request, env = {}, runtime = {}) {
     return json({ plans: publicPlans() });
   }
 
+  // The app asks for its sync key here instead of making one up on the device. A
+  // key this server did not issue cannot spend its gateway credits, so finding
+  // the address and typing a key of the right length gets a stranger nothing.
+  // Opening the app is free and needs no account: this route issues on request.
+  if (url.pathname === '/api/sync/register' && request.method === 'POST') {
+    return json({ key: await issueSyncKey(env), issuedAt: new Date().toISOString() });
+  }
+
   // A broadcast extension has no page to read and no container the app's own
   // storage reaches, so its frames are accepted on the strength of a session the
   // app opened first.
@@ -741,11 +761,14 @@ export async function handleRequest(request, env = {}, runtime = {}) {
   // Past here a request can spend the instance's gateway credits. Health, plans
   // and the catalog above are free to read; everything below needs the key the
   // app made on the device, so a stranger who finds the address gets nothing.
-  if (!allowedToSpend(request, runtime, cfg)) {
+  if (!(await allowedToSpend(request, runtime, cfg, env))) {
+    const sent = appKeyOf(request);
     return json(
       {
-        error: 'no_sync_key',
-        message: 'Open Sage in the app. The address on its own does not answer questions.',
+        error: sent ? 'unknown_key' : 'no_sync_key',
+        message: sent
+          ? 'This sync key was not issued by this server. Open Sage and it will ask for a new one.'
+          : 'Open Sage in the app. The address on its own does not answer questions.',
       },
       401,
     );
