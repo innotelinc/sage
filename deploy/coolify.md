@@ -47,7 +47,8 @@ and let it serve the container over plain HTTP on 8787.
 
 Copy the values you use now from `.env.example`. The ones that matter:
 
-- `AI_BASE_URL`, `OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`,
+- `AI_BASE_URL`, `AI_API_KEY` (an older app may carry it as `OPENAI_API_KEY`),
+  `AI_CHAT_MODEL`, `AI_VISION_MODEL`,
   `AI_TRANSCRIBE_MODEL` — the gateway and its key. Without a key the app starts
   but cannot answer. Set `AI_TRANSCRIBE_MODEL=codex/transcribe`: a bare
   `whisper-1` is routed to provider `openai`, which the gateway has no

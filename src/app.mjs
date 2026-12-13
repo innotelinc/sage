@@ -27,6 +27,8 @@ const MAX_KEY_LENGTH = 200;
 
 export function resolveConfig(env = {}) {
   const baseUrl = String(env.AI_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  // AI_API_KEY is the name for an OmniRoute key; OPENAI_API_KEY is read too,
+  // because that is the name an older .env and the Coolify app already carry.
   const key = env.AI_API_KEY || env.OPENAI_API_KEY || '';
   const chatModel = env.AI_CHAT_MODEL || 'gpt-4o-mini';
   return {
@@ -207,7 +209,7 @@ async function handleChat(body, cfg) {
       {
         error: 'no_key',
         message:
-          'No model key configured. Enter an OmniRoute key under Settings → Gateway, or set OPENAI_API_KEY in .env and restart.',
+          'No model key configured. Enter an OmniRoute key under Settings → Gateway, or set AI_API_KEY in .env and restart. OPENAI_API_KEY is still read when it is the name the file already uses.',
       },
       503
     );

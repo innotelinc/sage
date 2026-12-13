@@ -236,7 +236,7 @@ server.listen(port, '0.0.0.0', () => {
     }
   }
   console.log(`  model:   ${process.env.AI_CHAT_MODEL || 'gpt-4o-mini'} via ${process.env.AI_BASE_URL || 'https://gateway.innotel.us/v1'}`);
-  console.log(`  key:     ${configured ? 'configured' : 'MISSING — set OPENAI_API_KEY or enter a gateway key in the app'}`);
+  console.log(`  key:     ${configured ? 'configured' : 'MISSING — set AI_API_KEY (or OPENAI_API_KEY) or enter a gateway key in the app'}`);
   console.log(`  access:  ${saas.enabled ? 'subscriptions (Stripe)' : 'open (each app makes its own sync key)'}`);
   if (saas.enabled) {
     console.log(`  billing: ${process.env.STRIPE_WEBHOOK_SECRET ? 'webhook configured' : 'MISSING STRIPE_WEBHOOK_SECRET'}`);

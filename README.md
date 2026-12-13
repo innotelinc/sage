@@ -111,7 +111,8 @@ docker run -d --name sage -p 8787:8787 --env-file .env sage
 
 Your key is passed in at runtime from `.env`; `.dockerignore` keeps `.env`, `.git` and local state out of the
 image, so a built image is safe to share. Every setting is an ordinary environment variable: `AI_BASE_URL`,
-`OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`, `AI_TRANSCRIBE_MODEL`, `PORT`, and optionally `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL`.
+`AI_API_KEY` (the OmniRoute key; `OPENAI_API_KEY` is still read as a fallback), `AI_CHAT_MODEL`,
+`AI_VISION_MODEL`, `AI_TRANSCRIBE_MODEL`, `PORT`, and optionally `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL`.
 
 Run **exactly one container**. The relay keeps frames in the process's memory, so a second replica would never
 see what the first one received. There is no access code to set: the app is free, and it sends its own model key
