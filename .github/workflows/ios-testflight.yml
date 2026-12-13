@@ -39,6 +39,28 @@ jobs:
         with:
           node-version: '22'
 
+      # Apple compares build numbers between uploads of the same app, and a workflow's
+      # run number starts again from 1: an input wins, then an ios-v<number> tag, and
+      # with neither the number recorded in store.json is used. That way a build can be
+      # started from a push alone, and never repeats a number already taken.
+      - name: Choose the build number
+        id: build
+        run: |
+          set -euo pipefail
+          recorded=$(sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([0-9]*\)".*/\1/p' store.json | head -1)
+          recorded=${recorded:-0}
+          want="${{ inputs.build_number }}"
+          if [ -z "$want" ] && [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#ios-v}" != "${GITHUB_REF_NAME}" ]; then
+            want="${GITHUB_REF_NAME#ios-v}"
+          fi
+          case "$want" in ''|*[!0-9]*) want="" ;; esac
+          if [ -z "$want" ] || [ "$want" -le "$recorded" ]; then
+            want=$((recorded + 1))
+            echo "no usable number was asked for; store.json has $recorded, so this build is $want"
+          fi
+          echo "build_number=$want" >> "$GITHUB_OUTPUT"
+          echo "this build is $want (store.json has $recorded)"
+
       - name: Install ASC API key
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -201,7 +223,7 @@ jobs:
       - name: Merge usage descriptions into Info.plist
         env:
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
-          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+          IOS_BUILD_NUMBER: ${{ steps.build.outputs.build_number }}
         run: |
           PLIST=ios/App/App/Info.plist
           set_key() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null \
@@ -230,7 +252,7 @@ jobs:
       - name: Add the screen-broadcast extension
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+          IOS_BUILD_NUMBER: ${{ steps.build.outputs.build_number }}
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
         run: |
           # An in-app recorder is suspended with the app, so the thing that keeps
@@ -324,16 +346,21 @@ jobs:
           test -f "$PUBLIC/recordings.js" || { echo "recordings.js is not in the archive"; exit 1; }
           grep -q "MAX_TOTAL_BYTES = 512" "$PUBLIC/recordings.js" || { echo "recordings.js holds the old budget"; exit 1; }
           grep -q "takeStamp" "$PUBLIC/recordings.js" || { echo "recordings.js has no take naming"; exit 1; }
-          grep -q "sage-shell-v61" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v61"; exit 1; }
+          # The recorder sends WAV built on the page, so the module it lives in has to be
+          # in the bundle: without it app.js imports nothing and Listen stays silent.
+          test -f "$PUBLIC/audio-chunk.js" || { echo "audio-chunk.js is not in the archive"; exit 1; }
+          grep -q "CHUNK_RATE = 16000" "$PUBLIC/audio-chunk.js" || { echo "audio-chunk.js does not resample to 16 kHz"; exit 1; }
+          grep -q "audio-chunk.js" "$PUBLIC/sw.js" || { echo "sw.js does not cache audio-chunk.js"; exit 1; }
+          grep -q "sage-shell-v62" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v62"; exit 1; }
           grep -q "styles.css?v=4.9.9" "$PUBLIC/index.html" || { echo "index.html does not load styles.css?v=4.9.9"; exit 1; }
           grep -q 'Shrinks into the room the banner leaves' "$PUBLIC/styles.css" || { echo "the shell does not shrink under the banner"; exit 1; }
           grep -q 'min-height: calc(44px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the sheet bar does not clear the island"; exit 1; }
           grep -q 'calc(20px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the citation panel does not clear the island"; exit 1; }
           grep -q 'inset-block: calc(var(--safe-t) + var(--s3)) auto' "$PUBLIC/styles.css" || { echo "the profile dialog does not clear the island"; exit 1; }
-          grep -q "app.js?v=5.2.0" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=5.2.0"; exit 1; }
+          grep -q "app.js?v=6.0.2" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=6.0.2"; exit 1; }
           grep -q "essaySaved" "$PUBLIC/index.html" || { echo "index.html has no saved-essay list"; exit 1; }
           grep -q "sheetView" "$PUBLIC/index.html" || { echo "index.html has no in-page revision sheet"; exit 1; }
-          echo "archive carries recordings.js (takes, 512 MB), sw.js (sage-shell-v61), index.html (app.js?v=5.2.0, styles.css?v=4.9.9), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
+          echo "archive carries recordings.js (takes, 512 MB), audio-chunk.js (WAV at 16 kHz), sw.js (sage-shell-v62, caches audio-chunk.js), index.html (app.js?v=6.0.2, styles.css?v=4.9.9), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
 
       - name: Verify the extension is inside the app
         run: |
@@ -419,7 +446,7 @@ jobs:
           IOS_MARKETING_VERSION: ${{ inputs.marketing_version || '1.1' }}
           # The build number this run stamps, so the answer lands on the new build and
           # not on the last one Apple already listed under the same version.
-          IOS_BUILD_NUMBER: ${{ inputs.build_number || github.run_number }}
+          IOS_BUILD_NUMBER: ${{ steps.build.outputs.build_number }}
           COMPLIANCE: '1'
         run: node scripts/asc-iap.mjs
 
