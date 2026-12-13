@@ -41,16 +41,20 @@ jobs:
 
       # Apple compares build numbers between uploads of the same app: a number already
       # taken is refused. An input wins, then an ios-v<number> tag. With neither, the
-      # higher of store.json's build + 1 and this run's number is used, so a build can
-      # be started from a push alone and no number is spent twice. store.json holds the
-      # build that was submitted, not the newest one uploaded, which is why the run
-      # number is compared with it rather than trusted alone.
+      # higher of store.json's numbers + 1 and this run's number is used, so a build can
+      # be started from a push alone and no number is spent twice. store.json records
+      # both numbers: build is the one submitted with the version in review or on sale
+      # (107 for 1.0), uploadedBuild is the newest one uploaded to TestFlight (121), and
+      # the higher of the two is the floor a new build must clear.
       - name: Choose the build number
         id: build
         run: |
           set -euo pipefail
           recorded=$(sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([0-9]*\)".*/\1/p' store.json | head -1)
           recorded=${recorded:-0}
+          uploaded=$(sed -n 's/.*"uploadedBuild"[[:space:]]*:[[:space:]]*"\([0-9]*\)".*/\1/p' store.json | head -1)
+          uploaded=${uploaded:-0}
+          if [ "$uploaded" -gt "$recorded" ]; then recorded="$uploaded"; fi
           want="${{ inputs.build_number }}"
           if [ -z "$want" ] && [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#ios-v}" != "${GITHUB_REF_NAME}" ]; then
             want="${GITHUB_REF_NAME#ios-v}"
