@@ -15,6 +15,7 @@
  * stays local, which is what it does today.
  */
 import { SESSION_COOKIE, readSession, parseCookies } from './session.mjs';
+import { writeIsSameOrigin } from './origin.mjs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -143,10 +144,8 @@ export async function handleWorkspace(request, url, env = {}) {
 
   if (request.method !== 'PUT') return json({ error: 'method_not_allowed' }, 405);
 
-  // A write must come from this origin. Native shells send no Origin at all,
-  // which is accepted because they cannot be driven by another page.
-  const origin = String(request.headers.get('origin') || '').trim();
-  if (origin && origin !== url.origin) {
+  // A write must come from this page, however the proxy reports the address.
+  if (!writeIsSameOrigin(request, url, env)) {
     return json({ error: 'bad_origin', message: 'That write came from another origin.' }, 403);
   }
 

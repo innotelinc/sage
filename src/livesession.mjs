@@ -13,6 +13,7 @@
  * a lecture that long is over.
  */
 import { SESSION_COOKIE, readSession, parseCookies } from './session.mjs';
+import { writeIsSameOrigin } from './origin.mjs';
 
 const MAX_BYTES = 64 * 1024;
 export const TTL_MS = 4 * 60 * 60 * 1000;
@@ -155,8 +156,7 @@ export async function handleLiveSession(request, url, env = {}) {
 
   if (request.method !== 'PUT') return json({ error: 'method_not_allowed' }, 405);
 
-  const origin = String(request.headers.get('origin') || '').trim();
-  if (origin && origin !== url.origin) {
+  if (!writeIsSameOrigin(request, url, env)) {
     return json({ error: 'bad_origin', message: 'That write came from another origin.' }, 403);
   }
 

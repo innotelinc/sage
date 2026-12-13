@@ -78,6 +78,54 @@ same(res.status, 200, 'the same key reads it back');
 same(body.workspace.courses[0].persona.course, 'BIO 201', 'with the course intact');
 same(body.storedBy, 'this app', 'and the identity named');
 
+/* ── a save through the proxy ─────────────────────────────────── */
+// The live site reaches the container as http://localhost, so the browser's
+// Origin says https://sage.innotel.tech while `url.origin` says that internal
+// address. Every save from the deployed page had exactly this shape, and each
+// was answered 403 — the app could read a workspace it could never write.
+const proxied = (key, origin, extra = {}) =>
+  handleWorkspace(
+    new Request(base, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        'x-sage-sync': key,
+        origin,
+        ...extra,
+      },
+      body: JSON.stringify({ baseRev: '', workspace: workspace('BIO 301') }),
+    }),
+    url,
+    env
+  );
+
+res = await proxied('proxy-save-key-0123456789abcdefghijk', 'https://sage.innotel.tech', {
+  'x-forwarded-host': 'sage.innotel.tech',
+});
+same(res.status, 200, 'a save whose Origin matches the proxy host is accepted');
+
+res = await proxied('proxy-host-key-0123456789abcdefghijk', 'https://sage.innotel.tech', {
+  'x-forwarded-host': 'sage.innotel.tech',
+  host: 'evil.example',
+});
+same(res.status, 200, 'the forwarded host is what the Origin is compared with');
+
+res = await proxied('proxy-evil-key-0123456789abcdefghijk', 'https://evil.example', {
+  'x-forwarded-host': 'sage.innotel.tech',
+});
+same(res.status, 403, 'a write from another origin is still refused');
+
+res = await handleWorkspace(
+  new Request(base, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', 'x-sage-sync': 'origin-configured-key-0123456789abcdefgh', origin: 'https://sage.example.com' },
+    body: JSON.stringify({ baseRev: '', workspace: workspace('BIO 302') }),
+  }),
+  url,
+  { ...env, APP_ORIGIN: 'https://sage.example.com' }
+);
+same(res.status, 200, 'APP_ORIGIN names the site when the proxy rewrites the host');
+
 /* ── another key is another workspace ─────────────────────────── */
 res = await call('GET', undefined, { 'x-sage-sync': OTHER });
 body = await res.json();
@@ -114,6 +162,15 @@ same(body.workspace.courses[0].persona.course, 'CHEM 101', 'while the other key 
 
 res = await call('DELETE', undefined, { 'x-sage-sync': OTHER });
 same(res.status, 200, 'the other key can clear its own');
+// The proxy-origin cases above saved under keys of their own; clear those too,
+// so the count below still means this test left nothing behind.
+for (const key of [
+  'proxy-save-key-0123456789abcdefghijk',
+  'proxy-host-key-0123456789abcdefghijk',
+  'origin-configured-key-0123456789abcdefgh',
+]) {
+  await call('DELETE', undefined, { 'x-sage-sync': key });
+}
 const files = await readdir(path.join(dir, 'workspaces')).catch(() => []);
 same(files.filter((name) => name.endsWith('.json')).length, 0, 'nothing is left on disk');
 

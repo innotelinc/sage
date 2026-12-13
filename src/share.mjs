@@ -12,6 +12,7 @@
  * with two names on it.
  */
 import { SESSION_COOKIE, readSession, parseCookies } from './session.mjs';
+import { writeIsSameOrigin } from './origin.mjs';
 
 export const SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_SHARE_DOCS = 12;
@@ -393,8 +394,7 @@ export async function handleShare(request, url, env = {}) {
     return json({ revoked: true });
   }
 
-  const origin = String(request.headers.get('origin') || '').trim();
-  if (origin && origin !== url.origin) {
+  if (!writeIsSameOrigin(request, url, env)) {
     return json({ error: 'bad_origin', message: 'That write came from another origin.' }, 403);
   }
 
