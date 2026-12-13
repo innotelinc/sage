@@ -23,9 +23,16 @@ const same = (actual, expected, message) => {
   checks += 1;
 };
 
+// The estate key lists twelve audio ids, six of them openrouter; that provider is
+// refused by the key's allowlist, so the list has to be as long as the real one
+// for this test to hold the attempt budget.
 const LIST = [
   { id: 'stub/chat' },
   { id: 'openrouter/openai/whisper-large-v3-turbo' },
+  { id: 'openrouter/openai/whisper-1' },
+  { id: 'openrouter/openai/gpt-4o-mini-transcribe' },
+  { id: 'openrouter/openai/gpt-4o-transcribe' },
+  { id: 'nvidia/openai/whisper-large-v3' },
   { id: 'codex/transcribe' },
   { id: 'gemini/gemini-3.5-transcribe-live' },
 ];
@@ -72,13 +79,22 @@ const transcribe = (env) => {
 };
 
 /* ── one provider is out, the next answers ────────────────────── */
-status = { 'whisper-1': 429, 'openrouter/openai/whisper-large-v3-turbo': 403, 'codex/transcribe': 429 };
+status = {
+  'whisper-1': 429,
+  'openrouter/openai/whisper-large-v3-turbo': 403,
+  'openrouter/openai/whisper-1': 403,
+  'openrouter/openai/gpt-4o-mini-transcribe': 403,
+  'openrouter/openai/gpt-4o-transcribe': 403,
+  'nvidia/openai/whisper-large-v3': 403,
+  'codex/transcribe': 429,
+};
 answer = 'water moves down the potential gradient';
 const env = { AI_API_KEY: 'route-key-0123456789' };
 
 let res = await transcribe(env);
 let body = await res.json();
 same(res.status, 200, 'a rate-limited codex and a refused allowlist still transcribe');
+ok(calls.length <= 4, `one id per provider, so a refused provider costs one request (took ${calls.length})`);
 same(body.text, answer, 'the text comes from the model that answered');
 same(body.model, GEMINI, 'and the answer names it');
 ok(calls.includes('codex/transcribe'), 'the rate-limited model was tried');
@@ -96,7 +112,11 @@ same(calls[0], GEMINI, 'straight to the model that answered last time');
 
 /* ── a pin is the first attempt, not a fence ──────────────────── */
 calls = [];
-status = { 'codex/transcribe': 429, 'openrouter/openai/whisper-large-v3-turbo': 403 };
+status = {
+  'codex/transcribe': 429,
+  'openrouter/openai/whisper-large-v3-turbo': 403,
+  'nvidia/openai/whisper-large-v3': 403,
+};
 const pinned = { AI_API_KEY: 'pin-key-9876543210', AI_TRANSCRIBE_MODEL: 'codex/transcribe' };
 res = await transcribe(pinned);
 body = await res.json();

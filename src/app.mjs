@@ -507,6 +507,29 @@ function audioModelsFor(models) {
     .map((entry) => entry.id);
 }
 
+/** The provider a model id belongs to: `openrouter/x/y` and `nvidia/y` differ. */
+function providerOf(id) {
+  const parts = String(id || '').split('/');
+  return parts.length > 1 ? parts[0] : 'default';
+}
+
+/**
+ * One id per provider. A key that lists eight openrouter ids lists one provider:
+ * the first 403 refuses all of them, and trying the other seven spends a lecture
+ * chunk's time to learn nothing.
+ */
+function onePerProvider(models) {
+  const seen = new Set();
+  const out = [];
+  for (const id of models) {
+    const provider = providerOf(id);
+    if (seen.has(provider)) continue;
+    seen.add(provider);
+    out.push(id);
+  }
+  return out;
+}
+
 const modelCache = new Map();
 const MODEL_TTL_MS = 10 * 60_000;
 
@@ -592,10 +615,39 @@ function sttRoute(cfg) {
  */
 async function transcribeCandidates(cfg) {
   const cached = modelCache.get(credentialKey(cfg)) || {};
-  const order = [cached.preferredStt, cfg.transcribePinned ? cfg.transcribeModel : ''];
-  order.push(...audioModelsFor(await modelsForKey(cfg)).slice(0, 3));
-  order.push(cfg.transcribeModel, 'whisper-1');
-  return [...new Set(order.filter(Boolean))].slice(0, 4);
+  const dead = new Set(sttRefused(cfg));
+  const listed = onePerProvider(audioModelsFor(await modelsForKey(cfg)));
+  // A provider that refused a moment ago is not asked again: the id after it is
+  // the one worth the wait. When every provider is in that window, they are all
+  // tried anyway — the window can end at any moment.
+  const live = listed.filter((id) => !dead.has(providerOf(id)));
+  const order = [
+    cached.preferredStt,
+    cfg.transcribePinned ? cfg.transcribeModel : '',
+    ...(live.length ? live : listed),
+    cfg.transcribeModel,
+    'whisper-1',
+  ];
+  const picks = [...new Set(order.filter(Boolean))];
+  return (live.length ? picks.filter((id) => !dead.has(providerOf(id))) : picks).slice(0, 6);
+}
+
+/** How long a provider that refused this key is left alone. */
+const STT_REFUSED_MS = 10 * 60_000;
+
+/** Providers that answered 403 or 429 for this credential, and when. */
+function sttRefused(cfg) {
+  const entry = modelCache.get(credentialKey(cfg)) || {};
+  const dead = entry.sttRefused || {};
+  const now = Date.now();
+  return Object.keys(dead).filter((provider) => now - dead[provider] < STT_REFUSED_MS);
+}
+
+function rememberRefusal(cfg, model) {
+  const key = credentialKey(cfg);
+  const entry = modelCache.get(key) || { models: [], at: Date.now() };
+  const sttRefused = { ...(entry.sttRefused || {}), [providerOf(model)]: Date.now() };
+  modelCache.set(key, { ...entry, sttRefused });
 }
 
 /**
@@ -684,6 +736,9 @@ async function transcribeUpstream(buffer, name, mime, cfg, language) {
       if (!cfg.sttKey) rememberModel(cfg, model, 'stt');
       return out;
     }
+    // Out of accounts, or refused by the key's allowlist: that provider is done
+    // for this lecture, so the next chunk does not spend a request finding out.
+    if (!cfg.sttKey && (out.status === 403 || out.status === 429)) rememberRefusal(cfg, model);
     last = out;
     if (!out.retry) return out;
   }
