@@ -22,6 +22,13 @@
 name: Deploy (web)
 
 on:
+  # A push of a web-v* tag deploys the commit that tag names. Without this, a deploy
+  # needs someone to press Run workflow, and a pushed fix sits in the repository while
+  # the origin keeps serving the last build. Inputs are empty on that event, so every
+  # input below falls back to its default.
+  push:
+    tags:
+      - 'web-v*'
   workflow_dispatch:
     inputs:
       ref:
@@ -181,9 +188,9 @@ jobs:
           REMOTE
 
       - name: Read the origin back
-        if: ${{ inputs.check }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.check }}
         env:
-          URL: ${{ inputs.url }}
+          URL: ${{ inputs.url || 'https://sage.innotel.tech' }}
         run: |
           set -euo pipefail
           url="${URL%/}"
