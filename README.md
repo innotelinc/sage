@@ -261,16 +261,20 @@ Measured against a live key, rather than assumed:
 | `agy/claude-sonnet-4-6` | 400 — not in the active live set |
 | `auto/claude-sonnet`, `auto/claude-opus` | 503 — targets skipped by pre-dispatch filter |
 | `openrouter/*`, including all audio models | 403 — excluded by the key's connection allowlist |
+| `codex/transcribe` (audio) | **200** — 11 s of speech in, the sentence back; listed for the estate key |
+| `whisper-1` (audio) | 400 `No credentials for provider: openai` — the gateway has no `openai` credential, so a bare model id cannot be served |
 
-A key's connection allowlist, not the 1,249-model list, is the real contract. Because no audio route is
-reachable here, server transcription answers 403; SAGE detects that once and falls back to on-device speech
-recognition instead of retrying. Enable the `openrouter` connection for the key to turn server transcription back on — or give transcription a route of its own: when `STT_API_KEY` is set, `/api/transcribe` uses `STT_BASE_URL`/`STT_MODEL` on that key instead of the gateway, so an audio-capable provider is enough even when the chat key reaches no audio model.
+A key's connection allowlist, not the 1,249-model list, is the real contract. Enable the `openrouter` connection
+for the key to turn server transcription back on — or give transcription a route of its own: when `STT_API_KEY` is
+set, `/api/transcribe` uses `STT_BASE_URL`/`STT_MODEL` on that key instead of the gateway, so an audio-capable
+provider is enough even when the chat key reaches no audio model.
 
-On the deployed instance that route is a Whisper sidecar in the SAGE container (`deploy/stt`): faster-whisper on CPU,
-int8, on `127.0.0.1:8881`, no provider key and no per-minute cost. Measured on the container's two cores with the same
-5.6s clip, `Systran/faster-whisper-base.en` transcribed in 1.3s (5.3x realtime) and `Systran/faster-whisper-small` at
-0.85x with identical text, so base.en is the default and `STT_MODEL` switches to a multilingual model when lectures
-are not in English.
+On the deployed instance the route is `AI_TRANSCRIBE_MODEL=codex/transcribe` on the gateway: `/api/transcribe`
+answers 200 and the text, and no sidecar is needed for it. `deploy/stt` is the offline alternative — a Whisper
+sidecar in the SAGE container: faster-whisper on CPU, int8, on `127.0.0.1:8881`, no provider key and no per-minute
+cost. Measured on the container's two cores with the same 5.6s clip, `Systran/faster-whisper-base.en` transcribed
+in 1.3s (5.3x realtime) and `Systran/faster-whisper-small` at 0.85x with identical text, so base.en is the default
+and `STT_MODEL` switches to a multilingual model when lectures are not in English.
 
 ## Operator panel (`/admin`)
 

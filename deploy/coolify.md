@@ -49,7 +49,9 @@ Copy the values you use now from `.env.example`. The ones that matter:
 
 - `AI_BASE_URL`, `OPENAI_API_KEY`, `AI_CHAT_MODEL`, `AI_VISION_MODEL`,
   `AI_TRANSCRIBE_MODEL` — the gateway and its key. Without a key the app starts
-  but cannot answer.
+  but cannot answer. Set `AI_TRANSCRIBE_MODEL=codex/transcribe`: a bare
+  `whisper-1` is routed to provider `openai`, which the gateway has no
+  credential for, and audio answers 400 instead of text.
 - `SAGE_DATA_DIR=/app/data` — must match the volume.
 - `MAGNATE_URL` — where bought session keys are claimed.
 - `CERULEAN_ISSUER`, `CERULEAN_CLIENT_ID`, `CERULEAN_CLIENT_SECRET`,
