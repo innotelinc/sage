@@ -192,5 +192,38 @@ assert.deepEqual(picker.models, ['agy/sonnet-live'], 'a refused id is not offere
 assert.equal(picker.best, 'agy/sonnet-live', 'the best pick is the model that answered');
 assert.equal(picker.fast, 'agy/sonnet-live', 'the fast pick is also one the gateway served');
 
+/* ── an id the key's allowlist excludes is a model problem too ── */
+reset({
+  models: () => ['local3b', 'agy/sonnet-live'],
+  reply: (model) =>
+    model === 'local3b'
+      ? new Response(
+          JSON.stringify({
+            error: {
+              message:
+                "llama-cpp/qwen3b-abliterated: auth — [llama-cpp] 1 connection(s) exist but are excluded by the API key's connection allowlist — review the connection routing constraints in the dashboard (HTTP 403)",
+              type: 'permission_error',
+              code: 'permission_denied',
+            },
+          }),
+          { status: 403, headers: { 'content-type': 'application/json' } }
+        )
+      : ok(),
+});
+const allowlisted = await ask({ key: 'sk-case-nine-00009', model: 'local3b' });
+const allowlistedBody = await allowlisted.json();
+assert.equal(allowlisted.status, 200, 'a 403 about the connection allowlist must not be reported as a bad key');
+assert.equal(allowlistedBody.model, 'agy/sonnet-live', 'the next model answers');
+
+/* ── a 403 about the key itself still stops the turn ── */
+reset({
+  models: () => ['local3b', 'agy/sonnet-live'],
+  reply: () => new Response(JSON.stringify({ error: { message: 'this API key is disabled', type: 'auth_error', code: 'auth_003' } }), { status: 403 }),
+});
+const disabled = await ask({ key: 'sk-case-ten-000010', model: 'local3b' });
+assert.equal(disabled.status, 401, 'a key that is switched off is still a bad key');
+assert.equal((await disabled.json()).error, 'bad_key');
+assert.equal(calls.length, 1, 'a disabled key is not retried against every id');
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

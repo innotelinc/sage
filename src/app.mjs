@@ -635,13 +635,14 @@ function forgetModel(cfg, id) {
  * A failure that means "this id is not served", not "this turn is bad".
  *
  * The gateway does not reserve a status for it: a retired id answers 404, an id
- * whose provider has no credentials answers 401 `provider_not_configured`, and a
- * refused route answers 400 or 403. The detail says which it is, so the id is
- * dropped and the next one tried. A genuinely bad key reads as auth and stops.
+ * whose provider has no credentials answers 401 `provider_not_configured`, an id
+ * the key's connection allowlist excludes answers 403 `permission_denied`, and a
+ * refused route answers 400. The detail says which it is, so the id is dropped
+ * and the next one tried. A genuinely bad key reads as auth and stops.
  */
 function modelGone(status, detail) {
   if (status === 404) return true;
-  return /no (active )?credentials for provider|provider_not_configured|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
+  return /no (active )?credentials for provider|provider_not_configured|connection allowlist|excluded by the api key|not allowed for this key|not permitted to use (this |the )?model|no access to (this |the )?model|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
     String(detail || ''),
   );
 }
