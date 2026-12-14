@@ -251,5 +251,20 @@ const typed = await ask({ key: 'sk-case-twelve-00012', model: 'agy/pinned-shut' 
 assert.equal(typed.status, 200, 'a type-only permission error falls back like the rest');
 assert.equal((await typed.json()).model, 'agy/sonnet-live');
 
+/* ── a model that times out, or answers nothing, is the same as one that is gone ── */
+reset({
+  models: () => ['agy/opus-quiet', 'agy/opus-slow', 'agy/sonnet-live'],
+  reply: (model) => {
+    if (model === 'agy/opus-slow') throw new Error('The operation was aborted due to timeout');
+    if (model === 'agy/opus-quiet') return new Response(JSON.stringify({ choices: [{ message: { content: '   ' } }] }), { status: 200 });
+    return ok();
+  },
+});
+const flaky = await ask({ key: 'sk-case-thirteen-0013' });
+const flakyBody = await flaky.json();
+assert.equal(flaky.status, 200, 'a timed-out or empty model must not fail the turn');
+assert.equal(flakyBody.model, 'agy/sonnet-live', 'the next model answers the turn');
+assert.equal(calls.length, 3, 'each bad id is tried once, then the one that answers');
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

@@ -309,16 +309,34 @@ async function handleChat(body, cfg) {
   let detail = '';
   const tried = new Set();
 
-  /** Try each id not tried yet; the first answer ends the search. */
+  /** Try each id not tried yet; the first usable answer ends the search. */
   const attempt = async (list) => {
     for (const candidate of list) {
       if (!candidate || tried.has(candidate)) continue;
       tried.add(candidate);
       model = candidate;
-      const response = await ask(candidate);
+      let response;
+      try {
+        response = await ask(candidate);
+      } catch (error) {
+        // A timeout or a dropped socket is this id's problem, not the turn's:
+        // the next candidate is worth the call.
+        upstream = null;
+        detail = String((error && error.message) || error);
+        continue;
+      }
       if (response.ok) {
-        rememberModel(cfg, candidate, tier);
-        return response;
+        const payload = await response.json().catch(() => null);
+        const raw = payload?.choices?.[0]?.message?.content;
+        const content = Array.isArray(raw) ? raw.map((p) => p?.text || '').join('') : String(raw || '');
+        // An id that answers with no text has not answered: the next one is.
+        if (content.trim()) {
+          rememberModel(cfg, candidate, tier);
+          return { response, content, payload };
+        }
+        upstream = response;
+        detail = 'The model returned nothing.';
+        continue;
       }
       upstream = response;
       detail = await response.text().catch(() => '');
@@ -331,7 +349,7 @@ async function handleChat(body, cfg) {
       // A rejected key answers the same way from every id, so stop here.
       if (response.status === 401 || response.status === 403) {
         fatal = response;
-        return response;
+        return null;
       }
       // Any other failure can still be this id (rate limited, provider down), so
       // the next candidate is worth the call.
@@ -339,33 +357,30 @@ async function handleChat(body, cfg) {
     return null;
   };
 
+  let answer = null;
   try {
-    let answer = await attempt([pinned, ...(await modelCandidates(cfg, tier))].filter(Boolean));
+    answer = await attempt([pinned, ...(await modelCandidates(cfg, tier))].filter(Boolean));
     // Every listed id was refused, so the list itself is the stale part: read it
     // again, past the ten-minute cache, and try what has appeared since.
     if (!answer && !fatal) answer = await attempt(await modelCandidates(cfg, tier, true));
-    if (answer) upstream = answer;
   } catch (error) {
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
-  if (!upstream || !upstream.ok) {
+  if (!answer) {
     if (fatal) return keyRejected(fatal.status, detail);
     const status = upstream ? upstream.status : 502;
     return json(
       {
         error: 'upstream_error',
         status,
-        message: `Model provider returned ${status}. ${String(detail).slice(0, 500)}`,
+        message: `No model answered the turn (${status}). ${String(detail).slice(0, 500)}`,
       },
       502
     );
   }
 
-  const data = await upstream.json().catch(() => null);
-  const raw = data?.choices?.[0]?.message?.content;
-  const content = Array.isArray(raw) ? raw.map((p) => p?.text || '').join('') : String(raw || '');
-  if (!content.trim()) return json({ error: 'empty_reply', message: 'The model returned nothing.' }, 502);
+  const { content, payload: data } = answer;
 
   const { text: visible, notes } = parseMemory(content);
   const structured = ['answer', 'quiz', 'evolve', 'paper', 'mark', 'brief'].includes(mode) ? parseStructured(visible) : null;
@@ -720,8 +735,8 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   // out to be a listed model the gateway refuses. The gateway's own meta-route is
   // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  const ordered = [preferred, ...ranked.slice(0, 2), cfg.chatModel, route].filter((id) => id && !gone.has(id));
-  return [...new Set(ordered)].slice(0, 5);
+  const ordered = [preferred, ...ranked.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
+  return [...new Set(ordered)].slice(0, 7);
 }
 
 /** A dedicated speech route when one is configured, the model gateway otherwise. */
