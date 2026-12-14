@@ -28,6 +28,11 @@ on:
     tags:
       - 'ios-v*'
 
+# The upload step below writes the accepted number back into store.json, which needs
+# write access to the repository contents. Every other step only reads.
+permissions:
+  contents: write
+
 jobs:
   testflight:
     runs-on: macos-26
@@ -439,6 +444,39 @@ jobs:
           echo "uploading $IPA"
           xcrun altool --upload-app --type ios --file "$IPA" \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose
+
+      # Apple accepted the ipa, so that number is taken and the record has to say so.
+      # store.json carries both numbers: `build` is the one attached to the App Store
+      # version and changes only on a submission, `uploadedBuild` is the newest one
+      # uploaded here. The step above reads both, so a stale field would hand the same
+      # number to the next run and Apple would refuse it.
+      - name: Record the uploaded build in store.json
+        env:
+          IOS_BUILD_NUMBER: ${{ steps.build.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          node scripts/set-uploaded-build.mjs "$IOS_BUILD_NUMBER"
+          if git diff --quiet -- store.json; then
+            echo "store.json already records build $IOS_BUILD_NUMBER"
+            exit 0
+          fi
+          git config user.name "Darnel Hunter"
+          git config user.email "dhunter@innotel.us"
+          git add store.json
+          git commit -m "Record build $IOS_BUILD_NUMBER as the newest uploaded build"
+          # A tag push leaves HEAD detached, so the commit goes to main by name. Another
+          # run can land between the read and the push, so the rebase is tried a few
+          # times before this gives up.
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "recorded build $IOS_BUILD_NUMBER in store.json"
+              exit 0
+            fi
+            echo "push refused (attempt $attempt); rebasing onto origin/main"
+            git pull --rebase --autostash origin main || { git rebase --abort || true; }
+          done
+          echo "::error::store.json was written with build $IOS_BUILD_NUMBER but could not be pushed; the next run may reuse that number"
+          exit 1
 
       # altool returns before Apple has ingested the build, so the script waits for a
       # build under this version and then answers the encryption question. Without that

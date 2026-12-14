@@ -126,6 +126,12 @@ function checkRecord() {
   if (store.build && !/^\d+$/.test(String(store.build))) {
     problems.push(`store.json build "${store.build}" is not a build number`);
   }
+  // uploadedBuild is the newest ipa uploaded to TestFlight, written back by the iOS
+  // workflow. It is optional — nothing is uploaded before the first build — but a
+  // value that is not digits would reach the build step arithmetic as text.
+  if (store.uploadedBuild !== undefined && !/^\d+$/.test(String(store.uploadedBuild))) {
+    problems.push(`store.json uploadedBuild "${store.uploadedBuild}" is not a build number`);
+  }
   if (store.state && !STATES.includes(store.state)) {
     problems.push(`store.json state "${store.state}" is not an App Store version state (${STATES.join(', ')})`);
   }
@@ -154,6 +160,7 @@ function renderBlock(s) {
     `| App | \`${s.app}\` — app id \`${s.appId}\`, bundle \`${s.bundleId}\` |`,
     `| Version | \`${s.version}\` |`,
     `| Build | \`${s.build}\` |`,
+    s.uploadedBuild ? `| Uploaded build | \`${s.uploadedBuild}\` |` : null,
     `| State | \`${s.state}\` |`,
     s.versionId ? `| Version id | \`${s.versionId}\` |` : null,
     `| Released | ${s.releasedAt || 'not recorded'} |`,
