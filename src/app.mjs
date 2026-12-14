@@ -466,7 +466,10 @@ async function handleModels(cfg) {
   const remembered = gone.has(cached.preferred) ? '' : cached.preferred;
   const rememberedFast = gone.has(cached.preferredFast) ? '' : cached.preferredFast;
   return json({
-    models: models.slice(0, 200),
+    // A key with no connection allowlist lists the whole estate catalogue — over
+    // eight hundred ids — and the picker and the fallback ranking must see all of
+    // them, not the first two hundred, which are one provider's.
+    models: models.slice(0, 1200),
     model: gone.has(cfg.chatModel) ? '' : cfg.chatModel,
     best: remembered || pickBestModel(models),
     fast: rememberedFast || pickFastModel(models),
