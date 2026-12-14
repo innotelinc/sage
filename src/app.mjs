@@ -418,8 +418,8 @@ async function handleModels(cfg) {
     });
   }
 
-  const models = await modelsForKey(cfg);
-  if (!models.length) {
+  const listed = await modelsForKey(cfg);
+  if (!listed.length) {
     return json({
       models: [],
       model: cfg.chatModel,
@@ -429,18 +429,36 @@ async function handleModels(cfg) {
     });
   }
 
+  // A catalogue id is not the same as a served model: the gateway keeps listing
+  // an id after the route behind it is gone. A turn that meets one records it, so
+  // the picker offers only ids the gateway has not just refused. The record lapses
+  // after ten minutes, so an id that comes back is listed again without a restart.
+  const gone = goneModels(cfg);
+  const models = listed.filter((id) => !gone.has(id));
+  if (!models.length) {
+    return json({
+      models: [],
+      model: '',
+      best: '',
+      auto: Boolean(cfg.autoModel),
+      message: 'The gateway listed only models it refused for this key. The list is read again in a few minutes.',
+    });
+  }
+
   // `verified` is what makes this honest: the ranking is a guess until a turn
   // has actually come back from the model it names.
   const cached = modelCache.get(credentialKey(cfg)) || {};
+  const remembered = gone.has(cached.preferred) ? '' : cached.preferred;
+  const rememberedFast = gone.has(cached.preferredFast) ? '' : cached.preferredFast;
   return json({
     models: models.slice(0, 200),
-    model: cfg.chatModel,
-    best: cached.preferred || pickBestModel(models),
-    fast: cached.preferredFast || pickFastModel(models),
-    verified: Boolean(cached.preferred),
-    fastVerified: Boolean(cached.preferredFast),
+    model: gone.has(cfg.chatModel) ? '' : cfg.chatModel,
+    best: remembered || pickBestModel(models),
+    fast: rememberedFast || pickFastModel(models),
+    verified: Boolean(remembered),
+    fastVerified: Boolean(rememberedFast),
     auto: Boolean(cfg.autoModel),
-    visionModel: cfg.visionModel,
+    visionModel: gone.has(cfg.visionModel) ? '' : cfg.visionModel,
   });
 }
 

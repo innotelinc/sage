@@ -174,5 +174,23 @@ assert.equal(badKey.status, 401, 'an auth failure is still reported as a bad key
 assert.equal((await badKey.json()).error, 'bad_key');
 assert.equal(calls.length, 1);
 
+/* ── the picker does not offer an id the gateway just refused ── */
+function listModels(key) {
+  return handleRequest(new Request('http://localhost/api/models'), { AI_BASE_URL: BASE, AI_API_KEY: key }, runtime);
+}
+
+reset({
+  models: () => ['agy/opus-refused', 'agy/sonnet-live'],
+  reply: (model) => (model === 'agy/opus-refused' ? gone(model) : ok()),
+});
+const pickTurn = await ask({ key: 'sk-case-eight-0008' });
+assert.equal(pickTurn.status, 200);
+await pickTurn.json();
+
+const picker = await (await listModels('sk-case-eight-0008')).json();
+assert.deepEqual(picker.models, ['agy/sonnet-live'], 'a refused id is not offered in the picker');
+assert.equal(picker.best, 'agy/sonnet-live', 'the best pick is the model that answered');
+assert.equal(picker.fast, 'agy/sonnet-live', 'the fast pick is also one the gateway served');
+
 globalThis.fetch = realFetch;
-console.log('  model fallback: a retired model is skipped, and the next turn skips it too');
+console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');
