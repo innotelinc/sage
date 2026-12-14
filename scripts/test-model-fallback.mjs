@@ -137,7 +137,7 @@ reset({
   models: () => ['agy/opus-refused', 'agy/sonnet-live'],
   reply: (model) =>
     model === 'agy/opus-refused'
-      ? new Response(JSON.stringify({ error: { message: 'model not available in the active live catalog' } }), {
+      ? new Response(JSON.stringify({ error: { message: 'model not available in the active live catalog', code: 'model_not_available' } }), {
           status: 400,
           headers: { 'content-type': 'application/json' },
         })
@@ -224,6 +224,32 @@ const disabled = await ask({ key: 'sk-case-ten-000010', model: 'local3b' });
 assert.equal(disabled.status, 401, 'a key that is switched off is still a bad key');
 assert.equal((await disabled.json()).error, 'bad_key');
 assert.equal(calls.length, 1, 'a disabled key is not retried against every id');
+
+/* ── the wording does not decide; the code does ── */
+reset({
+  models: () => ['agy/sonnet-live'],
+  reply: () =>
+    new Response(
+      JSON.stringify({ error: { message: 'model not found, unknown model, retired, no such model', code: 'invalid_api_key', type: 'authentication_error' } }),
+      { status: 401, headers: { 'content-type': 'application/json' } }
+    ),
+});
+const wording = await ask({ key: 'sk-case-eleven-00011', model: 'agy/sonnet-live' });
+assert.equal(wording.status, 401, 'a message that mentions a model does not turn a bad key into a model problem');
+assert.equal((await wording.json()).error, 'bad_key');
+assert.equal(calls.length, 1, 'and it stops at the first id');
+
+/* ── a body with no code is read from its type ── */
+reset({
+  models: () => ['agy/sonnet-live'],
+  reply: (model) =>
+    model === 'agy/pinned-shut'
+      ? new Response(JSON.stringify({ error: { message: 'refused', type: 'permission_error' } }), { status: 403 })
+      : ok(),
+});
+const typed = await ask({ key: 'sk-case-twelve-00012', model: 'agy/pinned-shut' });
+assert.equal(typed.status, 200, 'a type-only permission error falls back like the rest');
+assert.equal((await typed.json()).model, 'agy/sonnet-live');
 
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

@@ -37,7 +37,14 @@ const LIST = [
   { id: 'gemini/gemini-3.5-transcribe-live' },
 ];
 
-/* The gateway, as this test needs it: a list, and a status per model id. */
+/* The gateway, as this test needs it: a list, and a status per model id. The body
+   carries the `code` and `type` the real gateway sends, because that is what the
+   server reads to tell a refused id from a bad key. */
+function errorFor(code, model) {
+  if (code === 401) return { message: `[${model}] rejected`, code: 'invalid_api_key', type: 'authentication_error' };
+  if (code === 403) return { message: `[${model}] refused`, code: 'permission_denied', type: 'permission_error' };
+  return { message: `[${model}] refused` };
+}
 let calls = [];
 let status = {};
 let answer = '';
@@ -52,7 +59,7 @@ globalThis.fetch = async (url, init = {}) => {
   calls.push(model);
   const code = status[model] || 200;
   if (code !== 200) {
-    return new Response(JSON.stringify({ error: { message: `[${model}] refused` } }), { status: code });
+    return new Response(JSON.stringify({ error: errorFor(code, model) }), { status: code });
   }
   return new Response(JSON.stringify({ text: answer }), { status: 200, headers: { 'content-type': 'application/json' } });
 };
@@ -134,7 +141,8 @@ same(health.transcribeAuto, true, 'and says the model was chosen here');
 
 /* ── a provider the gateway has no credential for falls over ────── */
 calls = [];
-const unserved = '{"error":{"message":"No credentials for provider: openai. The catalog also lists this model as openrouter/openai/whisper-1"}}';
+const unserved =
+  '{"error":{"message":"No credentials for provider: openai. The catalog also lists this model as openrouter/openai/whisper-1","code":"provider_not_configured","type":"authentication_error"}}';
 const realStatus = status;
 globalThis.fetch = async (url, init = {}) => {
   const target = String(url);
@@ -154,6 +162,27 @@ ok(calls.length > 1, 'a 400 that names a missing provider did not end the attemp
 ok(calls[calls.length - 1] === GEMINI, 'the last id tried is the one that answered');
 status = realStatus;
 
+/* ── a provider with no credentials answers 401, and that is not the key ── */
+calls = [];
+globalThis.fetch = async (url, init = {}) => {
+  const target = String(url);
+  if (target.endsWith('/models')) {
+    return new Response(JSON.stringify({ data: LIST }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  const model = String(init.body.get('model') || '');
+  calls.push(model);
+  if (model === GEMINI) return new Response(JSON.stringify({ text: 'from gemini' }), { status: 200 });
+  return new Response(
+    JSON.stringify({ error: { message: `No active credentials for provider: ${model}`, code: 'provider_not_configured', type: 'authentication_error' } }),
+    { status: 401 }
+  );
+};
+res = await transcribe({ AI_API_KEY: 'no-provider-key-444444' });
+body = await res.json();
+same(res.status, 200, 'a 401 for a provider with no credentials falls over to one that has them');
+same(body.model, GEMINI, 'and the answer names the model that served it');
+ok(calls.length > 1, 'and the first refusal did not end the attempt');
+
 
 /* ── audio that no model can read is reported once ─────────────── */
 globalThis.fetch = async (url, init = {}) => {
@@ -164,7 +193,11 @@ globalThis.fetch = async (url, init = {}) => {
   const model = String(init.body.get('model') || '');
   calls.push(model);
   const code = status[model] || 200;
-  if (code !== 200) return new Response(JSON.stringify({ error: { message: 'cannot read this audio' } }), { status: code });
+  if (code !== 200) {
+    // A 403 here is the allowlist refusing that provider; a 400 is the audio.
+    const error = code === 403 ? errorFor(code, model) : { message: 'cannot read this audio', code: 'invalid_request_error', type: 'invalid_request_error' };
+    return new Response(JSON.stringify({ error }), { status: code });
+  }
   return new Response(JSON.stringify({ text: answer }), { status: 200 });
 };
 calls = [];

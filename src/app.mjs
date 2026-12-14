@@ -324,7 +324,7 @@ async function handleChat(body, cfg) {
       detail = await response.text().catch(() => '');
       // A model the gateway does not serve is dropped from the cache, which also
       // makes the next turn read the catalogue again instead of trusting it.
-      if (modelGone(response.status, detail)) {
+      if (modelRefused(response.status, detail)) {
         forgetModel(cfg, candidate);
         continue;
       }
@@ -631,20 +631,56 @@ function forgetModel(cfg, id) {
   modelCache.set(key, next);
 }
 
+/* ── refused, or bad key? ───────────────────────────────────── */
+/* The gateway names the reason in the body it sends back: `code` says what
+   failed, and `type` covers an answer that carries no code. Matching that is
+   exact, so a reply whose wording changes still reads right. A code the gateway
+   starts using later is the only thing that needs a new line here, and both the
+   chat loop and the transcribe loop use this one table. */
+const REFUSED_CODES = new Set([
+  'provider_not_configured', // no credential behind this provider
+  'permission_denied', // the key's connection allowlist excludes it
+  'model_not_found',
+  'model_not_available',
+  'model_retired',
+  'model_disabled',
+  'no_such_model',
+  'invalid_model',
+  'unsupported_model',
+]);
+
+/* A body with no code at all still carries a type. `authentication_error` is the
+   key; these three are about the id or the provider the call named. */
+const REFUSED_TYPES = new Set(['permission_error', 'model_error', 'not_found_error']);
+
+/** The `code` and `type` the gateway put in its error body, lowercased. */
+function gatewayError(detail) {
+  let body;
+  try {
+    body = typeof detail === 'string' ? JSON.parse(detail) : detail;
+  } catch {
+    return { code: '', type: '' };
+  }
+  const error = body && typeof body === 'object' ? (body.error && typeof body.error === 'object' ? body.error : body) : {};
+  return {
+    code: String((error && error.code) || '').trim().toLowerCase(),
+    type: String((error && error.type) || '').trim().toLowerCase(),
+  };
+}
+
 /**
- * A failure that means "this id is not served", not "this turn is bad".
+ * True when the failure is this id or its provider, not the key and not the turn.
  *
- * The gateway does not reserve a status for it: a retired id answers 404, an id
- * whose provider has no credentials answers 401 `provider_not_configured`, an id
- * the key's connection allowlist excludes answers 403 `permission_denied`, and a
- * refused route answers 400. The detail says which it is, so the id is dropped
- * and the next one tried. A genuinely bad key reads as auth and stops.
+ * The gateway does not reserve a status for a refusal: a retired id answers 404,
+ * a provider with no credentials answers 401 `provider_not_configured`, and an id
+ * the key's connection allowlist excludes answers 403 `permission_denied`. So the
+ * id is dropped and the next one tried, while a bad key stops the turn at once.
  */
-function modelGone(status, detail) {
+function modelRefused(status, detail) {
   if (status === 404) return true;
-  return /no (active )?credentials for provider|provider_not_configured|connection allowlist|excluded by the api key|not allowed for this key|not permitted to use (this |the )?model|no access to (this |the )?model|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
-    String(detail || ''),
-  );
+  const { code, type } = gatewayError(detail);
+  if (code) return REFUSED_CODES.has(code);
+  return REFUSED_TYPES.has(type);
 }
 
 /** Remember the model that actually answered, per tier, so later turns skip the
@@ -764,29 +800,33 @@ async function transcribeOnce(route, model, buffer, name, mime, language) {
 
   if (!upstream.ok) {
     const detail = await upstream.text().catch(() => '');
-    if (upstream.status === 403) {
-      // The key's connection allowlist refused this provider. Another audio id on
-      // the same key can still answer, so this is not the key's fault.
+    // The same check the chat turn uses: a refusal names this id or its provider,
+    // so another audio id on the same key can still answer. It is not the key.
+    if (modelRefused(upstream.status, detail)) {
       return {
         ok: false,
         retry: true,
         status: upstream.status,
         response: json(
-          { error: 'model_refused', status: 403, model, message: `The gateway refused ${model} for this key (403). ${String(detail).slice(0, 300)}` },
+          {
+            error: 'model_refused',
+            status: upstream.status,
+            model,
+            message: `The gateway refused ${model} for this key (${upstream.status}). ${String(detail).slice(0, 300)}`,
+          },
           502
         ),
       };
     }
-    if (upstream.status === 401) {
+    if (upstream.status === 401 || upstream.status === 403) {
       return { ok: false, retry: false, status: upstream.status, response: keyRejected(upstream.status, detail) };
     }
-    // A 400 is not always the audio. The gateway answers 400 with "No credentials
-    // for provider: openai" for the bare `whisper-1` this repository still
-    // defaults to, and lists the ids it can serve instead; another id answers.
-    const unserved = /no credentials for provider|catalog also lists|unknown model|model[^.]*not found|unsupported (model|provider)/i.test(detail);
+    // A 400 that is not a refusal is about the audio itself, and no other id will
+    // read it. Any other status can still be this id being busy, so the next id
+    // is worth the wait.
     return {
       ok: false,
-      retry: upstream.status === 400 ? unserved : true,
+      retry: upstream.status !== 400,
       status: upstream.status,
       response: json({ error: 'upstream_error', model, message: `Transcription returned ${upstream.status}. ${String(detail).slice(0, 400)}` }, 502),
     };
