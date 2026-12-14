@@ -148,5 +148,31 @@ const refusedBody = await refused.json();
 assert.equal(refused.status, 200, 'a 400 that names the model is a model problem, not a turn problem');
 assert.equal(refusedBody.model, 'agy/sonnet-live');
 
+/* ── a provider with no credentials is a model problem, not a key problem ── */
+reset({
+  models: () => ['agy/sonnet-live'],
+  reply: (model) =>
+    model === 'probe/retired-model'
+      ? new Response(JSON.stringify({ error: { message: 'No active credentials for provider: probe.', code: 'provider_not_configured' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      : ok(),
+});
+const noProvider = await ask({ key: 'sk-case-six-000006', model: 'probe/retired-model' });
+const noProviderBody = await noProvider.json();
+assert.equal(noProvider.status, 200, 'a provider with no credentials must not be reported as a bad key');
+assert.equal(noProviderBody.model, 'agy/sonnet-live');
+
+/* ── a real bad key is still a bad key ── */
+reset({
+  models: () => ['agy/sonnet-live'],
+  reply: () => new Response(JSON.stringify({ error: { message: 'invalid api key', code: 'auth_001' } }), { status: 401 }),
+});
+const badKey = await ask({ key: 'sk-case-seven-00007', model: 'agy/sonnet-live' });
+assert.equal(badKey.status, 401, 'an auth failure is still reported as a bad key');
+assert.equal((await badKey.json()).error, 'bad_key');
+assert.equal(calls.length, 1);
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, and the next turn skips it too');

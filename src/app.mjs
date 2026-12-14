@@ -305,7 +305,7 @@ async function handleChat(body, cfg) {
     });
 
   let upstream = null;
-  let failed = null;
+  let fatal = null;
   let detail = '';
   const tried = new Set();
 
@@ -320,13 +320,19 @@ async function handleChat(body, cfg) {
         rememberModel(cfg, candidate, tier);
         return response;
       }
-      failed = response;
+      upstream = response;
       detail = await response.text().catch(() => '');
-      // A rejected key answers the same way from every id, so stop here.
-      if (response.status === 401 || response.status === 403) return response;
       // A model the gateway does not serve is dropped from the cache, which also
       // makes the next turn read the catalogue again instead of trusting it.
-      if (modelGone(response.status, detail)) forgetModel(cfg, candidate);
+      if (modelGone(response.status, detail)) {
+        forgetModel(cfg, candidate);
+        continue;
+      }
+      // A rejected key answers the same way from every id, so stop here.
+      if (response.status === 401 || response.status === 403) {
+        fatal = response;
+        return response;
+      }
       // Any other failure can still be this id (rate limited, provider down), so
       // the next candidate is worth the call.
     }
@@ -337,16 +343,14 @@ async function handleChat(body, cfg) {
     let answer = await attempt([pinned, ...(await modelCandidates(cfg, tier))].filter(Boolean));
     // Every listed id was refused, so the list itself is the stale part: read it
     // again, past the ten-minute cache, and try what has appeared since.
-    if (!answer && !(failed && (failed.status === 401 || failed.status === 403))) {
-      answer = await attempt(await modelCandidates(cfg, tier, true));
-    }
+    if (!answer && !fatal) answer = await attempt(await modelCandidates(cfg, tier, true));
     if (answer) upstream = answer;
   } catch (error) {
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
   if (!upstream || !upstream.ok) {
-    if (upstream && (upstream.status === 401 || upstream.status === 403)) return keyRejected(upstream.status, detail);
+    if (fatal) return keyRejected(fatal.status, detail);
     const status = upstream ? upstream.status : 502;
     return json(
       {
@@ -609,10 +613,17 @@ function forgetModel(cfg, id) {
   modelCache.set(key, next);
 }
 
-/** A failure that means "this id is not served", not "this turn is bad". */
+/**
+ * A failure that means "this id is not served", not "this turn is bad".
+ *
+ * The gateway does not reserve a status for it: a retired id answers 404, an id
+ * whose provider has no credentials answers 401 `provider_not_configured`, and a
+ * refused route answers 400 or 403. The detail says which it is, so the id is
+ * dropped and the next one tried. A genuinely bad key reads as auth and stops.
+ */
 function modelGone(status, detail) {
   if (status === 404) return true;
-  return /no credentials for provider|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
+  return /no (active )?credentials for provider|provider_not_configured|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
     String(detail || ''),
   );
 }
