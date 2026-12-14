@@ -130,6 +130,10 @@ jobs:
       # allowlist — and nobody should have to find out which id still works.
       - name: Transcription picks a model that answers
         run: node scripts/test-transcribe-route.mjs
+      # The gateway retires model ids without notice. A turn has to pick another
+      # id itself rather than answer 404 until a person changes a setting.
+      - name: Chat picks a model that answers
+        run: node scripts/test-model-fallback.mjs
       # The analysis export is a document: a PDF whose objects are not where its
       # table says is a file no reader will open, and that has to fail here.
       - name: The analysis export is a readable document

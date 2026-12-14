@@ -1,0 +1,152 @@
+/**
+ * A retired model must not fail the turn.
+ *
+ * The gateway keeps listing model ids after the route behind them is gone, so a
+ * turn that trusts the catalogue — or the id it liked on the last turn — answers
+ * "Model provider returned 404" until a person picks a new model by hand. These
+ * cases hold the server to picking one by itself, in the same turn, and never
+ * asking the retired id again.
+ *
+ * Run with: node scripts/test-model-fallback.mjs
+ */
+import assert from 'node:assert/strict';
+import { handleRequest } from '../src/app.mjs';
+
+const BASE = 'https://gw.test/v1';
+
+const realFetch = globalThis.fetch;
+const calls = [];
+let catalogue = () => [];
+let answers = () => new Response('{}', { status: 404 });
+let modelsCalls = 0;
+
+globalThis.fetch = async (url, init = {}) => {
+  const target = String(url);
+  if (target.endsWith('/models')) {
+    const served = modelsCalls;
+    modelsCalls += 1;
+    const ids = catalogue(served);
+    return new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  const body = JSON.parse(init.body || '{}');
+  calls.push(body.model);
+  return answers(body.model);
+};
+
+const ok = () =>
+  new Response(
+    JSON.stringify({
+      choices: [{ message: { content: '{"answer":"Osmosis.","working":"Water moves to the solute.","confidence":0.9,"why":"standard","sayThis":"Osmosis."}' } }],
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+
+const gone = (model) =>
+  new Response(JSON.stringify({ error: { message: `no model provider for ${model}` } }), {
+    status: 404,
+    headers: { 'content-type': 'application/json' },
+  });
+
+const runtime = { authorise: () => true };
+
+let turn = 0;
+function ask({ model, key, mode = 'answer' } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (model) headers['x-ai-model'] = model;
+  return handleRequest(
+    new Request('http://localhost/api/chat', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ mode, text: 'What is osmosis?', temperature: 0.2 }),
+    }),
+    { AI_BASE_URL: BASE, AI_API_KEY: key || `sk-test-key-${++turn}` },
+    runtime
+  );
+}
+
+function reset({ models, reply }) {
+  calls.length = 0;
+  modelsCalls = 0;
+  catalogue = models;
+  answers = reply;
+}
+
+/* ── one retired id does not end the turn ── */
+reset({
+  models: () => ['agy/opus-retired', 'agy/sonnet-live'],
+  reply: (model) => (model === 'agy/opus-retired' ? gone(model) : ok()),
+});
+const first = await ask({ key: 'sk-case-one-000001' });
+const firstBody = await first.json();
+assert.equal(first.status, 200, 'a 404 on the best id must not fail the turn');
+assert.equal(firstBody.model, 'agy/sonnet-live', 'the model that answered is the one reported');
+assert.deepEqual(calls, ['agy/opus-retired', 'agy/sonnet-live'], 'the retired id is tried once, then the next');
+
+/* ── the next turn does not ask the retired id again ── */
+calls.length = 0;
+const readsBefore = modelsCalls;
+const second = await ask({ key: 'sk-case-one-000001' });
+const secondBody = await second.json();
+assert.equal(second.status, 200);
+assert.equal(secondBody.model, 'agy/sonnet-live');
+assert.deepEqual(calls, ['agy/sonnet-live'], 'the retired id is not in line any more');
+assert.ok(modelsCalls - readsBefore <= 1, 'the stale catalogue is re-read at most once');
+
+/* ── every listed id is retired, so the catalogue is read again ── */
+reset({
+  models: (served) => (served === 0 ? ['agy/opus-retired', 'agy/sonnet-retired'] : ['nvidia/fresh-model']),
+  reply: (model) => (model === 'nvidia/fresh-model' ? ok() : gone(model)),
+});
+const stale = await ask({ key: 'sk-case-two-000002' });
+const staleBody = await stale.json();
+assert.equal(stale.status, 200, 'a stale catalogue must be re-read, not reported as an outage');
+assert.equal(staleBody.model, 'nvidia/fresh-model');
+assert.equal(modelsCalls, 2, 'the catalogue is read again past the cache');
+assert.deepEqual(
+  calls.filter((model) => model === 'agy/opus-retired' || model === 'agy/sonnet-retired').sort(),
+  ['agy/opus-retired', 'agy/sonnet-retired'],
+  'each retired id is tried once, not twice'
+);
+
+/* ── a model pinned on the request falls back the same way ── */
+reset({
+  models: () => ['agy/sonnet-live'],
+  reply: (model) => (model === 'agy/pinned-retired' ? gone(model) : ok()),
+});
+const pinned = await ask({ key: 'sk-case-three-0003', model: 'agy/pinned-retired' });
+const pinnedBody = await pinned.json();
+assert.equal(pinned.status, 200, 'a pinned model that is gone must not end the turn');
+assert.equal(pinnedBody.model, 'agy/sonnet-live', 'the answer names the model that really replied');
+
+/* ── a rejected key is not retried down the list ── */
+reset({
+  models: () => ['agy/opus', 'agy/sonnet'],
+  reply: () => new Response(JSON.stringify({ error: { message: 'invalid api key' } }), { status: 401 }),
+});
+const rejected = await ask({ key: 'sk-case-four-00004' });
+const rejectedBody = await rejected.json();
+assert.equal(rejected.status, 401);
+assert.equal(rejectedBody.error, 'bad_key');
+assert.equal(calls.length, 1, 'one rejected key is the same answer from every id');
+
+/* ── an id the gateway refuses by name is also dropped ── */
+reset({
+  models: () => ['agy/opus-refused', 'agy/sonnet-live'],
+  reply: (model) =>
+    model === 'agy/opus-refused'
+      ? new Response(JSON.stringify({ error: { message: 'model not available in the active live catalog' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        })
+      : ok(),
+});
+const refused = await ask({ key: 'sk-case-five-00005' });
+const refusedBody = await refused.json();
+assert.equal(refused.status, 200, 'a 400 that names the model is a model problem, not a turn problem');
+assert.equal(refusedBody.model, 'agy/sonnet-live');
+
+globalThis.fetch = realFetch;
+console.log('  model fallback: a retired model is skipped, and the next turn skips it too');

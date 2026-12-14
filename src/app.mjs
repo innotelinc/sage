@@ -279,7 +279,11 @@ async function handleChat(body, cfg) {
   // Notes and spoken phrasing run every few seconds and take the cheapest model
   // that answers; answers, quizzes, essays and the self-review take the best.
   const tier = mode === 'note' || mode === 'phrase' ? 'fast' : 'best';
-  let model = cfg.autoModel ? '' : images.length ? cfg.visionModel : cfg.chatModel;
+  // A pinned model — the app's choice, or AI_CHAT_MODEL — is the first attempt,
+  // never the only one: the gateway retires ids without notice, and a turn must
+  // not fail because the id it prefers stopped being served.
+  const pinned = cfg.autoModel ? '' : images.length ? cfg.visionModel : cfg.chatModel;
+  let model = pinned || '';
 
   const ask = (candidate) =>
     fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -300,36 +304,55 @@ async function handleChat(body, cfg) {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
-  let upstream;
-  try {
-    if (cfg.autoModel) {
-      for (const candidate of await modelCandidates(cfg, tier)) {
-        upstream = await ask(candidate);
-        model = candidate;
-        if (upstream.ok) {
-          rememberModel(cfg, candidate, tier);
-          break;
-        }
+  let upstream = null;
+  let failed = null;
+  let detail = '';
+  const tried = new Set();
+
+  /** Try each id not tried yet; the first answer ends the search. */
+  const attempt = async (list) => {
+    for (const candidate of list) {
+      if (!candidate || tried.has(candidate)) continue;
+      tried.add(candidate);
+      model = candidate;
+      const response = await ask(candidate);
+      if (response.ok) {
+        rememberModel(cfg, candidate, tier);
+        return response;
       }
-      if (!upstream) {
-        upstream = await ask(cfg.chatModel);
-        model = cfg.chatModel;
-      }
-    } else {
-      upstream = await ask(model);
+      failed = response;
+      detail = await response.text().catch(() => '');
+      // A rejected key answers the same way from every id, so stop here.
+      if (response.status === 401 || response.status === 403) return response;
+      // A model the gateway does not serve is dropped from the cache, which also
+      // makes the next turn read the catalogue again instead of trusting it.
+      if (modelGone(response.status, detail)) forgetModel(cfg, candidate);
+      // Any other failure can still be this id (rate limited, provider down), so
+      // the next candidate is worth the call.
     }
+    return null;
+  };
+
+  try {
+    let answer = await attempt([pinned, ...(await modelCandidates(cfg, tier))].filter(Boolean));
+    // Every listed id was refused, so the list itself is the stale part: read it
+    // again, past the ten-minute cache, and try what has appeared since.
+    if (!answer && !(failed && (failed.status === 401 || failed.status === 403))) {
+      answer = await attempt(await modelCandidates(cfg, tier, true));
+    }
+    if (answer) upstream = answer;
   } catch (error) {
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
-  if (!upstream.ok) {
-    const detail = await upstream.text().catch(() => '');
-    if (upstream.status === 401 || upstream.status === 403) return keyRejected(upstream.status, detail);
+  if (!upstream || !upstream.ok) {
+    if (upstream && (upstream.status === 401 || upstream.status === 403)) return keyRejected(upstream.status, detail);
+    const status = upstream ? upstream.status : 502;
     return json(
       {
         error: 'upstream_error',
-        status: upstream.status,
-        message: `Model provider returned ${upstream.status}. ${String(detail).slice(0, 500)}`,
+        status,
+        message: `Model provider returned ${status}. ${String(detail).slice(0, 500)}`,
       },
       502
     );
@@ -534,11 +557,11 @@ const modelCache = new Map();
 const MODEL_TTL_MS = 10 * 60_000;
 
 /** The model ids a credential may call, remembered for ten minutes. */
-async function modelsForKey(cfg) {
+async function modelsForKey(cfg, refresh = false) {
   if (!cfg.key) return [];
   const cacheKey = `${cfg.baseUrl}|${cfg.key.slice(-12)}`;
   const hit = modelCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < MODEL_TTL_MS) return hit.models;
+  if (!refresh && hit && Date.now() - hit.at < MODEL_TTL_MS) return hit.models;
   try {
     const res = await fetch(`${cfg.baseUrl}/models`, {
       headers: { authorization: `Bearer ${cfg.key}`, accept: 'application/json' },
@@ -561,6 +584,39 @@ function credentialKey(cfg) {
   return `${cfg.baseUrl}|${cfg.key.slice(-12)}`;
 }
 
+/**
+ * Models the gateway said it does not serve, and when. A retired id stays in the
+ * catalogue long after the route behind it is gone, so it must not be first in
+ * line for the next ten minutes of turns either.
+ */
+const MODEL_GONE_MS = 10 * 60_000;
+
+function goneModels(cfg) {
+  const entry = modelCache.get(credentialKey(cfg)) || {};
+  const gone = entry.gone || {};
+  const at = Date.now();
+  return new Set(Object.keys(gone).filter((id) => at - gone[id] < MODEL_GONE_MS));
+}
+
+/** Forget a model the gateway does not serve, and the catalogue that listed it. */
+function forgetModel(cfg, id) {
+  const key = credentialKey(cfg);
+  const entry = modelCache.get(key) || { models: [], at: 0 };
+  const next = { ...entry, gone: { ...(entry.gone || {}), [id]: Date.now() }, at: 0 };
+  if (entry.preferred === id) next.preferred = '';
+  if (entry.preferredFast === id) next.preferredFast = '';
+  if (entry.preferredStt === id) next.preferredStt = '';
+  modelCache.set(key, next);
+}
+
+/** A failure that means "this id is not served", not "this turn is bad". */
+function modelGone(status, detail) {
+  if (status === 404) return true;
+  return /no credentials for provider|catalog also lists|no such model|unknown (model|provider|route)|invalid model|model[^.]{0,40}(not found|unknown|not available|unsupported|retired)/i.test(
+    String(detail || ''),
+  );
+}
+
 /** Remember the model that actually answered, per tier, so later turns skip the
     failures. A cheap model that works is worth remembering separately: paying
     the essay model for the running notes is the whole thing this avoids. */
@@ -580,23 +636,25 @@ function rememberModel(cfg, id, tier) {
  * and then refuses it. So the ranking is a first guess, and the turn keeps the
  * first candidate that answers.
  */
-async function modelCandidates(cfg, tier = 'best') {
-  const models = await modelsForKey(cfg);
+async function modelCandidates(cfg, tier = 'best', refresh = false) {
+  const models = await modelsForKey(cfg, refresh);
+  const gone = goneModels(cfg);
   const score = tier === 'fast' ? rankFastModel : rankModel;
   const ranked = models
-    .filter((id) => id && !NON_CHAT.test(id))
+    .filter((id) => id && !NON_CHAT.test(id) && !gone.has(id))
     .map((id) => ({ id, score: score(id) }))
     .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
     .map((entry) => entry.id);
 
   const cached = modelCache.get(credentialKey(cfg)) || {};
-  const preferred = tier === 'fast' ? cached.preferredFast : cached.preferred;
+  const remembered = tier === 'fast' ? cached.preferredFast : cached.preferred;
+  const preferred = gone.has(remembered) ? '' : remembered;
   // The configured default goes in before the long tail: it is the one id known
   // to be served, so a first turn answers even when every ranked candidate turns
   // out to be a listed model the gateway refuses. The gateway's own meta-route is
   // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  const ordered = [preferred, ...ranked.slice(0, 2), cfg.chatModel, route].filter(Boolean);
+  const ordered = [preferred, ...ranked.slice(0, 2), cfg.chatModel, route].filter((id) => id && !gone.has(id));
   return [...new Set(ordered)].slice(0, 5);
 }
 
