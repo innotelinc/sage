@@ -555,27 +555,25 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
         }
         continue;
       }
-      // No text came back, or the call timed out: that is this id, not the
-      // turn, and the next one is worth the call. A slow model that answers on
-      // the second attempt only repeats the stall if it is first next turn.
+      // A provider-wide refusal (rate limited, or refused by type without a
+      // model code) skips the rest of that provider this turn and is remembered
+      // for the next one. A 429 is the provider's accounts, so the other ids on
+      // it would answer the same way.
+      if (providerRefused(response.status, detail)) {
+        deadProviders.add(providerOf(candidate));
+        rememberRefusal(cfg, candidate);
+        continue;
+      }
+      // A rejected key answers the same way from every id, so stop here.
       if (isKeyRejected(response.status, detail)) {
         fatal = response;
         return null;
       }
+      // No text came back, or the call timed out: that is this id, not the
+      // turn, and the next one is worth the call. A slow model that answers on
+      // the second attempt only repeats the stall if it is first next turn.
       rememberSilent(cfg, candidate);
       continue;
-      // A rejected key answers the same way from every id, so stop here.
-      if (response.status === 401 || response.status === 403) {
-        fatal = response;
-        return null;
-      }
-      // Any other failure can still be this id (rate limited, provider down), so
-      // the next candidate is worth the call. A 429 is the provider's accounts,
-      // so the rest of that provider waits for another turn.
-      if (response.status === 429) {
-        deadProviders.add(providerOf(candidate));
-        rememberRefusal(cfg, candidate);
-      }
     }
     return null;
   };
