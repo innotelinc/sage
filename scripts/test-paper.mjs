@@ -29,7 +29,9 @@ globalThis.fetch = async (url, init = {}) => {
   );
 };
 
-const runtime = { accessRequired: () => false, accessAccepted: () => false };
+// The sync gate has its own test (scripts/test-sync-keys.mjs); this one is about
+// the paper and its marking, so the caller is let straight through.
+const runtime = { accessRequired: () => false, accessAccepted: () => false, authorise: () => true };
 const post = (mode, text) =>
   handleRequest(
     new Request('http://localhost/api/chat', {

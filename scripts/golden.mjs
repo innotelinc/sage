@@ -156,7 +156,9 @@ export async function runCase(golden, kase, { live = false, scripted = null } = 
     };
   }
   try {
-    const runtime = { accessRequired: () => false, accessAccepted: () => false };
+    // The sync gate has its own test (scripts/test-sync-keys.mjs); this run is about
+    // grounding, so the stub caller is let straight through.
+    const runtime = { accessRequired: () => false, accessAccepted: () => false, authorise: () => true };
     const res = await handleRequest(
       new Request('http://localhost/api/chat', {
         method: 'POST',
