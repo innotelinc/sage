@@ -53,14 +53,14 @@ const gone = (model) =>
 const runtime = { authorise: () => true };
 
 let turn = 0;
-function ask({ model, key, mode = 'answer' } = {}) {
+function ask({ model, key, mode = 'answer', images } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (model) headers['x-ai-model'] = model;
   return handleRequest(
     new Request('http://localhost/api/chat', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ mode, text: 'What is osmosis?', temperature: 0.2 }),
+      body: JSON.stringify({ mode, text: 'What is osmosis?', temperature: 0.2, ...(images ? { images } : {}) }),
     }),
     { AI_BASE_URL: BASE, AI_API_KEY: key || `sk-test-key-${++turn}` },
     runtime
@@ -241,7 +241,7 @@ assert.equal(calls.length, 1, 'and it stops at the first id');
 
 /* ── a body with no code is read from its type ── */
 reset({
-  models: () => ['agy/sonnet-live'],
+  models: () => ['agy/sonnet-live', 'nvidia/typed-live'],
   reply: (model) =>
     model === 'agy/pinned-shut'
       ? new Response(JSON.stringify({ error: { message: 'refused', type: 'permission_error' } }), { status: 403 })
@@ -249,7 +249,7 @@ reset({
 });
 const typed = await ask({ key: 'sk-case-twelve-00012', model: 'agy/pinned-shut' });
 assert.equal(typed.status, 200, 'a type-only permission error falls back like the rest');
-assert.equal((await typed.json()).model, 'agy/sonnet-live');
+assert.equal((await typed.json()).model, 'nvidia/typed-live', 'and another provider answers, not a second agy id');
 
 /* ── a model that times out, or answers nothing, is the same as one that is gone ── */
 reset({
@@ -265,6 +265,100 @@ const flakyBody = await flaky.json();
 assert.equal(flaky.status, 200, 'a timed-out or empty model must not fail the turn');
 assert.equal(flakyBody.model, 'agy/sonnet-live', 'the next model answers the turn');
 assert.equal(calls.length, 3, 'each bad id is tried once, then the one that answers');
+
+/* ── a provider-wide refusal skips the rest of that provider in the turn ── */
+reset({
+  models: () => ['agy/opus', 'agy/sonnet', 'nvidia/llama'],
+  reply: (model) =>
+    model.startsWith('agy/')
+      ? new Response(JSON.stringify({ error: { message: 'excluded by allowlist', code: 'permission_denied', type: 'permission_error' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      : ok(),
+});
+const skipped = await ask({ key: 'sk-case-fourteen-014' });
+const skippedBody = await skipped.json();
+assert.equal(skipped.status, 200, 'a provider refused by the allowlist still lets another provider answer');
+assert.equal(skippedBody.model, 'nvidia/llama');
+assert.deepEqual(
+  calls,
+  ['agy/opus', 'nvidia/llama'],
+  'after agy is refused, its second id is not called; a 404 on one id still tries the same provider (case one)'
+);
+
+/* ── a provider with no credentials is skipped for all its ids too ── */
+reset({
+  models: () => ['codex/opus', 'codex/gpt-6-sol', 'gemini/gemini-2.5-flash'],
+  reply: (model) =>
+    model.startsWith('codex/')
+      ? new Response(JSON.stringify({ error: { message: 'No active credentials for provider: codex.', code: 'provider_not_configured' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      : ok(),
+});
+const providerOut = await ask({ key: 'sk-case-fifteen-0015' });
+const providerOutBody = await providerOut.json();
+assert.equal(providerOut.status, 200);
+assert.equal(providerOutBody.model, 'gemini/gemini-2.5-flash');
+assert.deepEqual(calls, ['codex/opus', 'gemini/gemini-2.5-flash'], 'a provider with no credentials is not asked for a second id');
+
+/* ── a provider that is rate limited is skipped for the rest of the turn ── */
+reset({
+  models: () => ['agy/opus', 'agy/sonnet', 'nvidia/llama'],
+  reply: (model) =>
+    model.startsWith('agy/')
+      ? new Response(JSON.stringify({ error: { message: 'All accounts rate limited' } }), { status: 429 })
+      : ok(),
+});
+const busy = await ask({ key: 'sk-case-sixteen-0016' });
+const busyBody = await busy.json();
+assert.equal(busy.status, 200);
+assert.equal(busyBody.model, 'nvidia/llama');
+assert.deepEqual(calls, ['agy/opus', 'nvidia/llama'], 'one 429 ends the turn for that provider');
+
+/* ── an image turn never asks a text-only model ── */
+const IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+reset({
+  models: () => ['agy/opus', 'gemini/gemini-2.5-flash'],
+  reply: (model) =>
+    model === 'agy/opus'
+      ? new Response(JSON.stringify({ error: { message: 'a text-only model must not get a picture' } }), { status: 500 })
+      : ok(),
+});
+const picture = await ask({ key: 'sk-case-seventeen-0017', images: [IMG] });
+const pictureBody = await picture.json();
+assert.equal(picture.status, 200, 'the image turn is answered by a model that reads images');
+assert.equal(pictureBody.model, 'gemini/gemini-2.5-flash');
+assert.deepEqual(calls, ['gemini/gemini-2.5-flash'], 'a text-only top pick is not tried on an image turn');
+
+/* ── a refused vision id falls to the next vision id, not to a text model ── */
+reset({
+  models: () => ['agy/opus', 'gemini/gemini-2.5-flash', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  reply: (model) => (model === 'gemini/gemini-2.5-flash' ? gone(model) : ok()),
+});
+const secondVision = await ask({ key: 'sk-case-eighteen-0018', images: [IMG] });
+const secondVisionBody = await secondVision.json();
+assert.equal(secondVision.status, 200);
+assert.equal(secondVisionBody.model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+assert.deepEqual(calls, ['gemini/gemini-2.5-flash', 'nvidia/nemotron-3.5-super-vl-120b-a12b'], 'only image-capable ids are tried');
+
+/* ── the picker names the vision model that answered, and proves it answered ── */
+const visionPicker = await (await listModels('sk-case-eighteen-0018')).json();
+assert.equal(visionPicker.visionModel, 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'the picker names the model that read the picture');
+assert.equal(visionPicker.visionVerified, true, 'and says it has already answered a picture');
+
+/* ── a key with no image-capable model is told so, not given a blind answer ── */
+reset({
+  models: () => ['agy/opus', 'agy/sonnet'],
+  reply: () => ok(),
+});
+const blind = await ask({ key: 'sk-case-nineteen-0019', images: [IMG] });
+const blindBody = await blind.json();
+assert.equal(blind.status, 502, 'no image-capable model is a clear failure, not a text model answer');
+assert.equal(blindBody.error, 'no_vision_model');
+assert.equal(calls.length, 0, 'no text-only model is asked to read a picture');
 
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

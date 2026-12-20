@@ -279,6 +279,8 @@ async function handleChat(body, cfg) {
   // Notes and spoken phrasing run every few seconds and take the cheapest model
   // that answers; answers, quizzes, essays and the self-review take the best.
   const tier = mode === 'note' || mode === 'phrase' ? 'fast' : 'best';
+  const wantsVision = images.length > 0;
+  const picked = wantsVision ? (tier === 'fast' ? 'visionFast' : 'vision') : tier;
   // A pinned model — the app's choice, or AI_CHAT_MODEL — is the first attempt,
   // never the only one: the gateway retires ids without notice, and a turn must
   // not fail because the id it prefers stopped being served.
@@ -308,11 +310,15 @@ async function handleChat(body, cfg) {
   let fatal = null;
   let detail = '';
   const tried = new Set();
+  // Providers that refused the whole provider on this turn: their other ids
+  // would answer the same way, so each is skipped without a call.
+  const deadProviders = new Set();
 
   /** Try each id not tried yet; the first usable answer ends the search. */
   const attempt = async (list) => {
     for (const candidate of list) {
       if (!candidate || tried.has(candidate)) continue;
+      if (deadProviders.has(providerOf(candidate))) continue;
       tried.add(candidate);
       model = candidate;
       let response;
@@ -331,7 +337,7 @@ async function handleChat(body, cfg) {
         const content = Array.isArray(raw) ? raw.map((p) => p?.text || '').join('') : String(raw || '');
         // An id that answers with no text has not answered: the next one is.
         if (content.trim()) {
-          rememberModel(cfg, candidate, tier);
+          rememberModel(cfg, candidate, picked);
           return { response, content, payload };
         }
         upstream = response;
@@ -344,6 +350,7 @@ async function handleChat(body, cfg) {
       // makes the next turn read the catalogue again instead of trusting it.
       if (modelRefused(response.status, detail)) {
         forgetModel(cfg, candidate);
+        if (providerRefused(response.status, detail)) deadProviders.add(providerOf(candidate));
         continue;
       }
       // A rejected key answers the same way from every id, so stop here.
@@ -352,23 +359,37 @@ async function handleChat(body, cfg) {
         return null;
       }
       // Any other failure can still be this id (rate limited, provider down), so
-      // the next candidate is worth the call.
+      // the next candidate is worth the call. A 429 is the provider's accounts,
+      // so the rest of that provider waits for another turn.
+      if (response.status === 429) deadProviders.add(providerOf(candidate));
     }
     return null;
   };
 
+  const candidates = (refresh) =>
+    wantsVision ? visionCandidates(cfg, tier, refresh) : modelCandidates(cfg, tier, refresh);
+
   let answer = null;
   try {
-    answer = await attempt([pinned, ...(await modelCandidates(cfg, tier))].filter(Boolean));
+    answer = await attempt([pinned, ...(await candidates(false))].filter(Boolean));
     // Every listed id was refused, so the list itself is the stale part: read it
     // again, past the ten-minute cache, and try what has appeared since.
-    if (!answer && !fatal) answer = await attempt(await modelCandidates(cfg, tier, true));
+    if (!answer && !fatal) answer = await attempt(await candidates(true));
   } catch (error) {
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
   if (!answer) {
     if (fatal) return keyRejected(fatal.status, detail);
+    if (wantsVision && tried.size === 0) {
+      return json(
+        {
+          error: 'no_vision_model',
+          message: 'No model this key can call accepts images, so the picture was not sent to a text-only model.',
+        },
+        502
+      );
+    }
     const status = upstream ? upstream.status : 502;
     return json(
       {
@@ -465,6 +486,7 @@ async function handleModels(cfg) {
   const cached = modelCache.get(credentialKey(cfg)) || {};
   const remembered = gone.has(cached.preferred) ? '' : cached.preferred;
   const rememberedFast = gone.has(cached.preferredFast) ? '' : cached.preferredFast;
+  const rememberedVision = gone.has(cached.preferredVision) ? '' : cached.preferredVision;
   return json({
     // A key with no connection allowlist lists the whole estate catalogue — over
     // eight hundred ids — and the picker and the fallback ranking must see all of
@@ -476,7 +498,10 @@ async function handleModels(cfg) {
     verified: Boolean(remembered),
     fastVerified: Boolean(rememberedFast),
     auto: Boolean(cfg.autoModel),
-    visionModel: gone.has(cfg.visionModel) ? '' : cfg.visionModel,
+    // Image turns pick a model that accepts images. A verified one has already
+    // read a picture for this key, like `verified` does for text.
+    visionModel: rememberedVision || pickVisionModel(models),
+    visionVerified: Boolean(rememberedVision),
   });
 }
 
@@ -537,6 +562,42 @@ function pickFastModel(models) {
   if (!usable.length) return '';
   return usable
     .map((id) => ({ id, score: rankFastModel(id) }))
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
+}
+
+/* ── image turns ───────────────────────────────────────────── */
+/* A picture must never go to a model that only reads text: that model answers
+   with no error, about nothing it saw. Only ids that accept images are tried on
+   a turn with pictures, and the gateway's own vision routes are the last resort. */
+const VISION_ID = /(^|[-_\/])(vision|multimodal|omni|vl)([-_\/.:]|$)|llava|pixtral|internvl|moondream|minicpm-v|maverick|scout|gemma-?[34]|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|gpt-6|claude-(3|4|sonnet|opus|haiku)|(^|[-_\/])gemini([-_\/.:]|$)/i;
+const VISION_GEN = /image|lyria|embedding|aihorde|banana|inpaint|deep-research|robotics/i;
+
+function visionIds(models) {
+  return (models || []).filter(
+    (id) => id && !NON_CHAT.test(id) && !VISION_GEN.test(id) && VISION_ID.test(id)
+  );
+}
+
+/** Picture-first families and the proven image readers score above a bare name. */
+function rankVisionModel(id) {
+  const name = String(id || '').toLowerCase();
+  let score = 50;
+  if (/gemini.*(flash|pro)/.test(name) && !/lite/.test(name)) score = 96;
+  else if (/gpt-6|gpt-5|opus/.test(name)) score = 92;
+  else if (/gemini-4|gemini-3|sonnet/.test(name)) score = 90;
+  else if (/gemma-?4|gemma-?3|nemotron.*(vl|omni)|llama-4/.test(name)) score = 84;
+  else if (/vl|omni|vision|maverick|scout/.test(name)) score = 80;
+  else if (/flash|mini|fast|lite/.test(name)) score = 78;
+  if (/cheap|thrifty|free|chaos/.test(name)) score -= 25;
+  if (/^auto\//.test(name)) score -= 12;
+  return score;
+}
+
+function pickVisionModel(models) {
+  const usable = visionIds(models);
+  if (!usable.length) return '';
+  return usable
+    .map((id) => ({ id, score: rankVisionModel(id) }))
     .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
 }
 
@@ -645,6 +706,8 @@ function forgetModel(cfg, id) {
   const next = { ...entry, gone: { ...(entry.gone || {}), [id]: Date.now() }, at: 0 };
   if (entry.preferred === id) next.preferred = '';
   if (entry.preferredFast === id) next.preferredFast = '';
+  if (entry.preferredVision === id) next.preferredVision = '';
+  if (entry.preferredVisionFast === id) next.preferredVisionFast = '';
   if (entry.preferredStt === id) next.preferredStt = '';
   modelCache.set(key, next);
 }
@@ -701,13 +764,35 @@ function modelRefused(status, detail) {
   return REFUSED_TYPES.has(type);
 }
 
+/* Codes about the provider behind the id, not the id itself: no credentials,
+   the key's connection allowlist, or every account on it rate limited (429).
+   One such answer means the other ids on that provider will answer the same
+   way, so the turn moves to another provider instead of spending a call each. */
+const PROVIDER_REFUSED_CODES = new Set(['provider_not_configured', 'permission_denied']);
+
+function providerRefused(status, detail) {
+  if (status === 429) return true;
+  const { code, type } = gatewayError(detail);
+  if (code) return PROVIDER_REFUSED_CODES.has(code);
+  return type === 'permission_error';
+}
+
 /** Remember the model that actually answered, per tier, so later turns skip the
     failures. A cheap model that works is worth remembering separately: paying
     the essay model for the running notes is the whole thing this avoids. */
 function rememberModel(cfg, id, tier) {
   const key = credentialKey(cfg);
   const entry = modelCache.get(key) || { models: [], at: Date.now() };
-  const field = tier === 'fast' ? 'preferredFast' : tier === 'stt' ? 'preferredStt' : 'preferred';
+  const field =
+    tier === 'fast'
+      ? 'preferredFast'
+      : tier === 'visionFast'
+        ? 'preferredVisionFast'
+        : tier === 'vision'
+          ? 'preferredVision'
+          : tier === 'stt'
+            ? 'preferredStt'
+            : 'preferred';
   modelCache.set(key, { ...entry, [field]: id });
 }
 
@@ -739,6 +824,32 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
   const ordered = [preferred, ...ranked.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
+  return [...new Set(ordered)].slice(0, 7);
+}
+
+/**
+ * Candidates for a turn that carries pictures: only ids that accept images.
+ *
+ * The gateway names its vision routes in the catalogue, so they are used when
+ * listed and never invented. A configured vision model takes a place only when
+ * the key lists it, so a default no provider serves costs no call.
+ */
+async function visionCandidates(cfg, tier = 'best', refresh = false) {
+  const models = await modelsForKey(cfg, refresh);
+  const gone = goneModels(cfg);
+  const score = tier === 'fast' ? rankFastModel : rankVisionModel;
+  const ranked = visionIds(models)
+    .filter((id) => !gone.has(id))
+    .map((id) => ({ id, score: score(id) }))
+    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
+    .map((entry) => entry.id);
+
+  const cached = modelCache.get(credentialKey(cfg)) || {};
+  const remembered = tier === 'fast' ? cached.preferredVisionFast : cached.preferredVision;
+  const preferred = gone.has(remembered) ? '' : remembered;
+  const configured = models.includes(cfg.visionModel) && !gone.has(cfg.visionModel) ? cfg.visionModel : '';
+  const routes = ['auto/best-vision', 'auto/vision'].filter((id) => models.includes(id));
+  const ordered = [preferred, ...ranked.slice(0, 4), configured, ...routes].filter((id) => id && !gone.has(id));
   return [...new Set(ordered)].slice(0, 7);
 }
 
