@@ -12,6 +12,20 @@ import { handleBroadcastAudio } from './broadcast-audio.mjs';
 import { handleStore } from './store.mjs';
 import { handleIap } from './iap.mjs';
 import { handleSources } from './sources.mjs';
+import {
+  answerWithFallback,
+  credentialKey,
+  goneModels,
+  modelCache,
+  modelRefused,
+  modelsForKey,
+  pickBestModel,
+  pickFastModel,
+  pickVisionModel,
+  rememberModel,
+  rememberRefusal,
+  transcribeCandidates,
+} from './model-choice.mjs';
 import { buildReader, findSections } from './reader.mjs';
 import { publicPlans } from './plans.mjs';
 import { synthesize, ttsConfig } from './tts.mjs';
@@ -280,12 +294,10 @@ async function handleChat(body, cfg) {
   // that answers; answers, quizzes, essays and the self-review take the best.
   const tier = mode === 'note' || mode === 'phrase' ? 'fast' : 'best';
   const wantsVision = images.length > 0;
-  const picked = wantsVision ? (tier === 'fast' ? 'visionFast' : 'vision') : tier;
   // A pinned model — the app's choice, or AI_CHAT_MODEL — is the first attempt,
   // never the only one: the gateway retires ids without notice, and a turn must
   // not fail because the id it prefers stopped being served.
   const pinned = cfg.autoModel ? '' : images.length ? cfg.visionModel : cfg.chatModel;
-  let model = pinned || '';
 
   const ask = (candidate) =>
     fetch(`${cfg.baseUrl}/chat/completions`, {
@@ -306,82 +318,16 @@ async function handleChat(body, cfg) {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
-  let upstream = null;
-  let fatal = null;
-  let detail = '';
-  const tried = new Set();
-  // Providers that refused the whole provider on this turn: their other ids
-  // would answer the same way, so each is skipped without a call.
-  const deadProviders = new Set();
-
-  /** Try each id not tried yet; the first usable answer ends the search. */
-  const attempt = async (list) => {
-    for (const candidate of list) {
-      if (!candidate || tried.has(candidate)) continue;
-      if (deadProviders.has(providerOf(candidate))) continue;
-      tried.add(candidate);
-      model = candidate;
-      let response;
-      try {
-        response = await ask(candidate);
-      } catch (error) {
-        // A timeout or a dropped socket is this id's problem, not the turn's:
-        // the next candidate is worth the call.
-        upstream = null;
-        detail = String((error && error.message) || error);
-        continue;
-      }
-      if (response.ok) {
-        const payload = await response.json().catch(() => null);
-        const raw = payload?.choices?.[0]?.message?.content;
-        const content = Array.isArray(raw) ? raw.map((p) => p?.text || '').join('') : String(raw || '');
-        // An id that answers with no text has not answered: the next one is.
-        if (content.trim()) {
-          rememberModel(cfg, candidate, picked);
-          return { response, content, payload };
-        }
-        upstream = response;
-        detail = 'The model returned nothing.';
-        continue;
-      }
-      upstream = response;
-      detail = await response.text().catch(() => '');
-      // A model the gateway does not serve is dropped from the cache, which also
-      // makes the next turn read the catalogue again instead of trusting it.
-      if (modelRefused(response.status, detail)) {
-        forgetModel(cfg, candidate);
-        if (providerRefused(response.status, detail)) deadProviders.add(providerOf(candidate));
-        continue;
-      }
-      // A rejected key answers the same way from every id, so stop here.
-      if (response.status === 401 || response.status === 403) {
-        fatal = response;
-        return null;
-      }
-      // Any other failure can still be this id (rate limited, provider down), so
-      // the next candidate is worth the call. A 429 is the provider's accounts,
-      // so the rest of that provider waits for another turn.
-      if (response.status === 429) deadProviders.add(providerOf(candidate));
-    }
-    return null;
-  };
-
-  const candidates = (refresh) =>
-    wantsVision ? visionCandidates(cfg, tier, refresh) : modelCandidates(cfg, tier, refresh);
-
-  let answer = null;
+  let result;
   try {
-    answer = await attempt([pinned, ...(await candidates(false))].filter(Boolean));
-    // Every listed id was refused, so the list itself is the stale part: read it
-    // again, past the ten-minute cache, and try what has appeared since.
-    if (!answer && !fatal) answer = await attempt(await candidates(true));
+    result = await answerWithFallback(cfg, { tier, wantsVision, pinned, ask });
   } catch (error) {
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
-  if (!answer) {
-    if (fatal) return keyRejected(fatal.status, detail);
-    if (wantsVision && tried.size === 0) {
+  if (!result.ok) {
+    if (result.keyRejected) return keyRejected(result.keyRejected.status, result.detail);
+    if (wantsVision && result.tried === 0) {
       return json(
         {
           error: 'no_vision_model',
@@ -390,18 +336,18 @@ async function handleChat(body, cfg) {
         502
       );
     }
-    const status = upstream ? upstream.status : 502;
+    const status = result.upstreamStatus || 502;
     return json(
       {
         error: 'upstream_error',
         status,
-        message: `No model answered the turn (${status}). ${String(detail).slice(0, 500)}`,
+        message: `No model answered the turn (${status}). ${String(result.detail).slice(0, 500)}`,
       },
       502
     );
   }
 
-  const { content, payload: data } = answer;
+  const { content, payload: data, model } = result;
 
   const { text: visible, notes } = parseMemory(content);
   const structured = ['answer', 'quiz', 'evolve', 'paper', 'mark', 'brief'].includes(mode) ? parseStructured(visible) : null;
@@ -505,353 +451,6 @@ async function handleModels(cfg) {
   });
 }
 
-/* ── automatic model choice ───────────────────────────────── */
-/* The gateway lists what a key *can* call, not which is best, and the list
-   contains non-chat ids. Rank by capability keywords, prefer a concrete model
-   over a meta-router (a router can point at a target its own filter then skips),
-   and cache per credential so an ordinary turn costs no extra round trip. */
-const NON_CHAT = /embed|whisper|tts|speech|audio|transcribe|rerank|moderation|guard|dall|sdxl|stable-diffusion|flux|image-gen/i;
-
-function rankModel(id) {
-  const name = String(id || '').toLowerCase();
-  let score = 50;
-  if (/opus/.test(name)) score = 100;
-  else if (/gpt-6|gpt-5/.test(name)) score = 98;
-  else if (/sonnet/.test(name)) score = 95;
-  else if (/(^|[-_/])o[34](\b|-)/.test(name)) score = 93;
-  else if (/gemini.*pro/.test(name)) score = 92;
-  else if (/reasoning/.test(name)) score = 82;
-  else if (/gemini.*flash/.test(name)) score = 80;
-  else if (/coding/.test(name)) score = 68;
-  else if (/fast|mini|flash|small/.test(name)) score = 60;
-  // The billable edge of the catalogue: cheap and free tiers are fallbacks, not
-  // what a paid session should be spending its cap on.
-  if (/cheap|thrifty|free|chaos/.test(name)) score -= 25;
-  if (/no-think|nothink/.test(name)) score -= 10;
-  if (/^auto\//.test(name)) score -= 12;
-  return score;
-}
-
-function pickBestModel(models) {
-  const usable = models.filter((id) => id && !NON_CHAT.test(id));
-  if (!usable.length) return '';
-  return usable
-    .map((id) => ({ id, score: rankModel(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
-}
-
-/**
- * The cheap end of the same list.
- *
- * Running notes are digested every twenty seconds for the length of a lecture,
- * so the model behind them should be the fastest thing the key can call rather
- * than the strongest. An essay is the opposite trade.
- */
-function rankFastModel(id) {
-  const name = String(id || '').toLowerCase();
-  let score = 50;
-  if (/flash|fast|mini|lite|small|haiku/.test(name)) score = 85;
-  else if (/gemini.*pro|sonnet|gpt-5|gpt-6|opus|reasoning/.test(name)) score = 40;
-  if (/cheap|thrifty/.test(name)) score += 10;
-  if (/^auto\//.test(name)) score -= 10;
-  return score;
-}
-
-function pickFastModel(models) {
-  const usable = models.filter((id) => id && !NON_CHAT.test(id));
-  if (!usable.length) return '';
-  return usable
-    .map((id) => ({ id, score: rankFastModel(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
-}
-
-/* ── image turns ───────────────────────────────────────────── */
-/* A picture must never go to a model that only reads text: that model answers
-   with no error, about nothing it saw. Only ids that accept images are tried on
-   a turn with pictures, and the gateway's own vision routes are the last resort. */
-const VISION_ID = /(^|[-_\/])(vision|multimodal|omni|vl)([-_\/.:]|$)|llava|pixtral|internvl|moondream|minicpm-v|maverick|scout|gemma-?[34]|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|gpt-6|claude-(3|4|sonnet|opus|haiku)|(^|[-_\/])gemini([-_\/.:]|$)/i;
-const VISION_GEN = /image|lyria|embedding|aihorde|banana|inpaint|deep-research|robotics/i;
-
-function visionIds(models) {
-  return (models || []).filter(
-    (id) => id && !NON_CHAT.test(id) && !VISION_GEN.test(id) && VISION_ID.test(id)
-  );
-}
-
-/** Picture-first families and the proven image readers score above a bare name. */
-function rankVisionModel(id) {
-  const name = String(id || '').toLowerCase();
-  let score = 50;
-  if (/gemini.*(flash|pro)/.test(name) && !/lite/.test(name)) score = 96;
-  else if (/gpt-6|gpt-5|opus/.test(name)) score = 92;
-  else if (/gemini-4|gemini-3|sonnet/.test(name)) score = 90;
-  else if (/gemma-?4|gemma-?3|nemotron.*(vl|omni)|llama-4/.test(name)) score = 84;
-  else if (/vl|omni|vision|maverick|scout/.test(name)) score = 80;
-  else if (/flash|mini|fast|lite/.test(name)) score = 78;
-  if (/cheap|thrifty|free|chaos/.test(name)) score -= 25;
-  if (/^auto\//.test(name)) score -= 12;
-  return score;
-}
-
-function pickVisionModel(models) {
-  const usable = visionIds(models);
-  if (!usable.length) return '';
-  return usable
-    .map((id) => ({ id, score: rankVisionModel(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))[0].id;
-}
-
-/* ── transcription model choice ────────────────────────────── */
-/* A gateway key lists every audio id it may call, and that list is longer than
-   the single id an install configures. One provider runs out of accounts — codex
-   answers "All accounts rate limited" — or the key's allowlist refuses a provider,
-   while another audio id on the same key is answering. So the pick is made here. */
-const AUDIO_ID = /(^|[-_/])(transcribe|whisper|stt|voxtral|mai-transcribe|speech-to-text)/i;
-
-/** Accuracy first, then speed: a lecture chunk wants both, in that order. */
-function rankAudioModel(id) {
-  const name = String(id || '').toLowerCase();
-  let score = 50;
-  if (/whisper-large-v3-turbo/.test(name)) score = 92;
-  else if (/whisper-large-v3|whisper-1/.test(name)) score = 90;
-  else if (/gpt-4o-mini-transcribe|gpt-4o-transcribe/.test(name)) score = 88;
-  else if (/mai-transcribe|voxtral/.test(name)) score = 80;
-  else if (/gemini.*transcribe/.test(name)) score = 78;
-  else if (/codex.*transcribe/.test(name)) score = 72;
-  // A live model streams; one chunk of a file pays for the socket it keeps.
-  if (/live/.test(name)) score -= 6;
-  return score;
-}
-
-function audioModelsFor(models) {
-  return (models || [])
-    .filter((id) => id && AUDIO_ID.test(id))
-    .map((id) => ({ id, score: rankAudioModel(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-    .map((entry) => entry.id);
-}
-
-/** The provider a model id belongs to: `openrouter/x/y` and `nvidia/y` differ. */
-function providerOf(id) {
-  const parts = String(id || '').split('/');
-  return parts.length > 1 ? parts[0] : 'default';
-}
-
-/**
- * One id per provider. A key that lists eight openrouter ids lists one provider:
- * the first 403 refuses all of them, and trying the other seven spends a lecture
- * chunk's time to learn nothing.
- */
-function onePerProvider(models) {
-  const seen = new Set();
-  const out = [];
-  for (const id of models) {
-    const provider = providerOf(id);
-    if (seen.has(provider)) continue;
-    seen.add(provider);
-    out.push(id);
-  }
-  return out;
-}
-
-const modelCache = new Map();
-const MODEL_TTL_MS = 10 * 60_000;
-
-/** The model ids a credential may call, remembered for ten minutes. */
-async function modelsForKey(cfg, refresh = false) {
-  if (!cfg.key) return [];
-  const cacheKey = `${cfg.baseUrl}|${cfg.key.slice(-12)}`;
-  const hit = modelCache.get(cacheKey);
-  if (!refresh && hit && Date.now() - hit.at < MODEL_TTL_MS) return hit.models;
-  try {
-    const res = await fetch(`${cfg.baseUrl}/models`, {
-      headers: { authorization: `Bearer ${cfg.key}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res.ok) return hit ? hit.models : [];
-    const body = await res.json().catch(() => ({}));
-    const list = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];
-    const models = list.map((entry) => String((entry && (entry.id || entry.name)) || entry)).filter(Boolean);
-    // Keep the model that last answered across a refresh: the list changes far
-    // less often than the ranking's first guess turns out to be wrong.
-    modelCache.set(cacheKey, { ...hit, models, at: Date.now() });
-    return models;
-  } catch {
-    return hit ? hit.models : [];
-  }
-}
-
-function credentialKey(cfg) {
-  return `${cfg.baseUrl}|${cfg.key.slice(-12)}`;
-}
-
-/**
- * Models the gateway said it does not serve, and when. A retired id stays in the
- * catalogue long after the route behind it is gone, so it must not be first in
- * line for the next ten minutes of turns either.
- */
-const MODEL_GONE_MS = 10 * 60_000;
-
-function goneModels(cfg) {
-  const entry = modelCache.get(credentialKey(cfg)) || {};
-  const gone = entry.gone || {};
-  const at = Date.now();
-  return new Set(Object.keys(gone).filter((id) => at - gone[id] < MODEL_GONE_MS));
-}
-
-/** Forget a model the gateway does not serve, and the catalogue that listed it. */
-function forgetModel(cfg, id) {
-  const key = credentialKey(cfg);
-  const entry = modelCache.get(key) || { models: [], at: 0 };
-  const next = { ...entry, gone: { ...(entry.gone || {}), [id]: Date.now() }, at: 0 };
-  if (entry.preferred === id) next.preferred = '';
-  if (entry.preferredFast === id) next.preferredFast = '';
-  if (entry.preferredVision === id) next.preferredVision = '';
-  if (entry.preferredVisionFast === id) next.preferredVisionFast = '';
-  if (entry.preferredStt === id) next.preferredStt = '';
-  modelCache.set(key, next);
-}
-
-/* ── refused, or bad key? ───────────────────────────────────── */
-/* The gateway names the reason in the body it sends back: `code` says what
-   failed, and `type` covers an answer that carries no code. Matching that is
-   exact, so a reply whose wording changes still reads right. A code the gateway
-   starts using later is the only thing that needs a new line here, and both the
-   chat loop and the transcribe loop use this one table. */
-const REFUSED_CODES = new Set([
-  'provider_not_configured', // no credential behind this provider
-  'permission_denied', // the key's connection allowlist excludes it
-  'model_not_found',
-  'model_not_available',
-  'model_retired',
-  'model_disabled',
-  'no_such_model',
-  'invalid_model',
-  'unsupported_model',
-]);
-
-/* A body with no code at all still carries a type. `authentication_error` is the
-   key; these three are about the id or the provider the call named. */
-const REFUSED_TYPES = new Set(['permission_error', 'model_error', 'not_found_error']);
-
-/** The `code` and `type` the gateway put in its error body, lowercased. */
-function gatewayError(detail) {
-  let body;
-  try {
-    body = typeof detail === 'string' ? JSON.parse(detail) : detail;
-  } catch {
-    return { code: '', type: '' };
-  }
-  const error = body && typeof body === 'object' ? (body.error && typeof body.error === 'object' ? body.error : body) : {};
-  return {
-    code: String((error && error.code) || '').trim().toLowerCase(),
-    type: String((error && error.type) || '').trim().toLowerCase(),
-  };
-}
-
-/**
- * True when the failure is this id or its provider, not the key and not the turn.
- *
- * The gateway does not reserve a status for a refusal: a retired id answers 404,
- * a provider with no credentials answers 401 `provider_not_configured`, and an id
- * the key's connection allowlist excludes answers 403 `permission_denied`. So the
- * id is dropped and the next one tried, while a bad key stops the turn at once.
- */
-function modelRefused(status, detail) {
-  if (status === 404) return true;
-  const { code, type } = gatewayError(detail);
-  if (code) return REFUSED_CODES.has(code);
-  return REFUSED_TYPES.has(type);
-}
-
-/* Codes about the provider behind the id, not the id itself: no credentials,
-   the key's connection allowlist, or every account on it rate limited (429).
-   One such answer means the other ids on that provider will answer the same
-   way, so the turn moves to another provider instead of spending a call each. */
-const PROVIDER_REFUSED_CODES = new Set(['provider_not_configured', 'permission_denied']);
-
-function providerRefused(status, detail) {
-  if (status === 429) return true;
-  const { code, type } = gatewayError(detail);
-  if (code) return PROVIDER_REFUSED_CODES.has(code);
-  return type === 'permission_error';
-}
-
-/** Remember the model that actually answered, per tier, so later turns skip the
-    failures. A cheap model that works is worth remembering separately: paying
-    the essay model for the running notes is the whole thing this avoids. */
-function rememberModel(cfg, id, tier) {
-  const key = credentialKey(cfg);
-  const entry = modelCache.get(key) || { models: [], at: Date.now() };
-  const field =
-    tier === 'fast'
-      ? 'preferredFast'
-      : tier === 'visionFast'
-        ? 'preferredVisionFast'
-        : tier === 'vision'
-          ? 'preferredVision'
-          : tier === 'stt'
-            ? 'preferredStt'
-            : 'preferred';
-  modelCache.set(key, { ...entry, [field]: id });
-}
-
-/**
- * Candidates in the order they should be tried: the model that last answered,
- * then the ranked list, then the configured default.
- *
- * A gateway's model list is what a key is *allowed* to call, not what the
- * gateway can currently serve — a fresh key lists `agy/claude-opus-4-6-thinking`
- * and then refuses it. So the ranking is a first guess, and the turn keeps the
- * first candidate that answers.
- */
-async function modelCandidates(cfg, tier = 'best', refresh = false) {
-  const models = await modelsForKey(cfg, refresh);
-  const gone = goneModels(cfg);
-  const score = tier === 'fast' ? rankFastModel : rankModel;
-  const ranked = models
-    .filter((id) => id && !NON_CHAT.test(id) && !gone.has(id))
-    .map((id) => ({ id, score: score(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-    .map((entry) => entry.id);
-
-  const cached = modelCache.get(credentialKey(cfg)) || {};
-  const remembered = tier === 'fast' ? cached.preferredFast : cached.preferred;
-  const preferred = gone.has(remembered) ? '' : remembered;
-  // The configured default goes in before the long tail: it is the one id known
-  // to be served, so a first turn answers even when every ranked candidate turns
-  // out to be a listed model the gateway refuses. The gateway's own meta-route is
-  // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
-  const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  const ordered = [preferred, ...ranked.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
-  return [...new Set(ordered)].slice(0, 7);
-}
-
-/**
- * Candidates for a turn that carries pictures: only ids that accept images.
- *
- * The gateway names its vision routes in the catalogue, so they are used when
- * listed and never invented. A configured vision model takes a place only when
- * the key lists it, so a default no provider serves costs no call.
- */
-async function visionCandidates(cfg, tier = 'best', refresh = false) {
-  const models = await modelsForKey(cfg, refresh);
-  const gone = goneModels(cfg);
-  const score = tier === 'fast' ? rankFastModel : rankVisionModel;
-  const ranked = visionIds(models)
-    .filter((id) => !gone.has(id))
-    .map((id) => ({ id, score: score(id) }))
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-    .map((entry) => entry.id);
-
-  const cached = modelCache.get(credentialKey(cfg)) || {};
-  const remembered = tier === 'fast' ? cached.preferredVisionFast : cached.preferredVision;
-  const preferred = gone.has(remembered) ? '' : remembered;
-  const configured = models.includes(cfg.visionModel) && !gone.has(cfg.visionModel) ? cfg.visionModel : '';
-  const routes = ['auto/best-vision', 'auto/vision'].filter((id) => models.includes(id));
-  const ordered = [preferred, ...ranked.slice(0, 4), configured, ...routes].filter((id) => id && !gone.has(id));
-  return [...new Set(ordered)].slice(0, 7);
-}
 
 /** A dedicated speech route when one is configured, the model gateway otherwise. */
 function sttRoute(cfg) {
@@ -860,48 +459,6 @@ function sttRoute(cfg) {
     : { baseUrl: cfg.baseUrl, key: cfg.key, model: cfg.transcribeModel };
 }
 
-/**
- * The speech models to try, best first: the one that last answered, then the
- * pinned id, then the best audio ids this key lists, then the configured default.
- * A chunk of a lecture waits for this, so the list is short and the winner is
- * remembered for ten minutes.
- */
-async function transcribeCandidates(cfg) {
-  const cached = modelCache.get(credentialKey(cfg)) || {};
-  const dead = new Set(sttRefused(cfg));
-  const listed = onePerProvider(audioModelsFor(await modelsForKey(cfg)));
-  // A provider that refused a moment ago is not asked again: the id after it is
-  // the one worth the wait. When every provider is in that window, they are all
-  // tried anyway — the window can end at any moment.
-  const live = listed.filter((id) => !dead.has(providerOf(id)));
-  const order = [
-    cached.preferredStt,
-    cfg.transcribePinned ? cfg.transcribeModel : '',
-    ...(live.length ? live : listed),
-    cfg.transcribeModel,
-    'whisper-1',
-  ];
-  const picks = [...new Set(order.filter(Boolean))];
-  return (live.length ? picks.filter((id) => !dead.has(providerOf(id))) : picks).slice(0, 6);
-}
-
-/** How long a provider that refused this key is left alone. */
-const STT_REFUSED_MS = 10 * 60_000;
-
-/** Providers that answered 403 or 429 for this credential, and when. */
-function sttRefused(cfg) {
-  const entry = modelCache.get(credentialKey(cfg)) || {};
-  const dead = entry.sttRefused || {};
-  const now = Date.now();
-  return Object.keys(dead).filter((provider) => now - dead[provider] < STT_REFUSED_MS);
-}
-
-function rememberRefusal(cfg, model) {
-  const key = credentialKey(cfg);
-  const entry = modelCache.get(key) || { models: [], at: Date.now() };
-  const sttRefused = { ...(entry.sttRefused || {}), [providerOf(model)]: Date.now() };
-  modelCache.set(key, { ...entry, sttRefused });
-}
 
 /**
  * One upload to one speech model. `retry` says whether another id is worth

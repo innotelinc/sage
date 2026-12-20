@@ -14,6 +14,7 @@
  * read them here. A PDF that is a scan rather than text says so instead of
  * pretending it was read.
  */
+import { answerWithFallback } from './model-choice.mjs';
 
 const MAX_FILES = 6;
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -265,38 +266,45 @@ export function extractDocText(bytes) {
 async function ocrImage(buffer, mime, cfg) {
   const kind = /^image\//.test(mime) ? mime : 'image/png';
   const dataUrl = `data:${kind};base64,${Buffer.from(buffer).toString('base64')}`;
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}) },
-    body: JSON.stringify({
-      model: cfg.autoModel ? cfg.chatModel : cfg.visionModel || cfg.chatModel,
-      temperature: 0.1,
-      max_tokens: 2000,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'You transcribe study material. Return plain text only: every word visible in the image, in reading order, keeping headings, lists, numbers, formulas and labels. Describe any diagram, graph or figure in one bracketed line beginning "[figure:". Do not summarise, do not comment, do not add anything that is not in the image.',
-        },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Transcribe this page so it can be studied from as text.' },
-            { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } },
-          ],
-        },
-      ],
+  const ask = (candidate) =>
+    fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}) },
+      body: JSON.stringify({
+        model: candidate,
+        temperature: 0.1,
+        max_tokens: 2000,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You transcribe study material. Return plain text only: every word visible in the image, in reading order, keeping headings, lists, numbers, formulas and labels. Describe any diagram, graph or figure in one bracketed line beginning "[figure:". Do not summarise, do not comment, do not add anything that is not in the image.',
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Transcribe this page so it can be studied from as text.' },
+              { type: 'image_url', image_url: { url: dataUrl, detail: 'auto' } },
+            ],
+          },
+        ],
+      }),
       signal: AbortSignal.timeout(120000),
-    }),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`the vision model returned ${res.status}${detail ? ` (${String(detail).slice(0, 160)})` : ''}`);
+    });
+
+  // The same choice and fallback as a chat turn with a picture: only a model
+  // that accepts images is tried, the one that last read a picture is tried
+  // first, and a refused or silent id falls to the next. OCR no longer depends
+  // on the fixed vision model setting.
+  const pinned = cfg.autoModel ? '' : cfg.visionModel || cfg.chatModel;
+  const out = await answerWithFallback(cfg, { tier: 'best', wantsVision: true, pinned, ask });
+  if (!out.ok) {
+    if (out.keyRejected) throw new Error(`the vision model rejected the key (${out.keyRejected.status})`);
+    if (out.tried === 0) throw new Error('no model this key can call accepts images, so the image was not read');
+    const status = out.upstreamStatus || 502;
+    throw new Error(`the vision model returned ${status}${out.detail ? ` (${String(out.detail).slice(0, 160)})` : ''}`);
   }
-  const data = await res.json().catch(() => null);
-  const content = data?.choices?.[0]?.message?.content;
-  const text = Array.isArray(content) ? content.map((part) => part?.text || '').join('') : String(content || '');
-  return tidy(text);
+  return tidy(out.content);
 }
 
 async function transcribeAudio(buffer, name, mime, cfg) {
