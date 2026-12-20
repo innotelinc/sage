@@ -316,13 +316,15 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   const cached = modelCache.get(credentialKey(cfg)) || {};
   const remembered = tier === 'fast' ? cached.preferredFast : cached.preferred;
   const preferred = gone.has(remembered) ? '' : remembered;
+  // A provider that refused this key a moment ago is not first in line again.
+  const pool = withoutRefusedProviders(cfg, ranked);
   // The configured default goes in before the long tail: it is the one id known
   // to be served, so a first turn answers even when every ranked candidate turns
   // out to be a listed model the gateway refuses. The gateway's own meta-route is
   // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  const ordered = [preferred, ...ranked.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
-  return [...new Set(ordered)].slice(0, 7);
+  const ordered = [preferred, ...pool.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
+  return [...new Set(withoutRefusedProviders(cfg, ordered))].slice(0, 7);
 }
 
 /**
@@ -347,8 +349,9 @@ async function visionCandidates(cfg, tier = 'best', refresh = false) {
   const preferred = gone.has(remembered) ? '' : remembered;
   const configured = models.includes(cfg.visionModel) && !gone.has(cfg.visionModel) ? cfg.visionModel : '';
   const routes = ['auto/best-vision', 'auto/vision'].filter((id) => models.includes(id));
-  const ordered = [preferred, ...ranked.slice(0, 4), configured, ...routes].filter((id) => id && !gone.has(id));
-  return [...new Set(ordered)].slice(0, 7);
+  const pool = withoutRefusedProviders(cfg, ranked);
+  const ordered = [preferred, ...pool.slice(0, 4), configured, ...routes].filter((id) => id && !gone.has(id));
+  return [...new Set(withoutRefusedProviders(cfg, ordered))].slice(0, 7);
 }
 
 /**
@@ -359,7 +362,7 @@ async function visionCandidates(cfg, tier = 'best', refresh = false) {
  */
 async function transcribeCandidates(cfg) {
   const cached = modelCache.get(credentialKey(cfg)) || {};
-  const dead = new Set(sttRefused(cfg));
+  const dead = new Set(refusedProviders(cfg));
   const listed = onePerProvider(audioModelsFor(await modelsForKey(cfg)));
   // A provider that refused a moment ago is not asked again: the id after it is
   // the one worth the wait. When every provider is in that window, they are all
@@ -377,27 +380,53 @@ async function transcribeCandidates(cfg) {
 }
 
 /** How long a provider that refused this key is left alone. */
-const STT_REFUSED_MS = 10 * 60_000;
+const PROVIDER_REFUSED_MS = 10 * 60_000;
 
-/** Providers that answered 403 or 429 for this credential, and when. */
-function sttRefused(cfg) {
+/** Providers refused this credential a moment ago, and when. */
+function refusedProviders(cfg) {
   const entry = modelCache.get(credentialKey(cfg)) || {};
-  const dead = entry.sttRefused || {};
+  const dead = entry.refusedProviders || {};
   const now = Date.now();
-  return Object.keys(dead).filter((provider) => now - dead[provider] < STT_REFUSED_MS);
+  return Object.keys(dead).filter((provider) => now - dead[provider] < PROVIDER_REFUSED_MS);
 }
 
+/**
+ * Ids whose provider has not refused this credential in the last few minutes.
+ * When every id is from such a provider, all are kept: the window can end at
+ * any moment, and a turn must still try.
+ */
+function withoutRefusedProviders(cfg, ids) {
+  const dead = new Set(refusedProviders(cfg));
+  if (!dead.size) return ids;
+  const live = ids.filter((id) => !dead.has(providerOf(id)));
+  return live.length ? live : ids;
+}
+
+/** Remember that a provider refused this credential, for chat, OCR and speech. */
 function rememberRefusal(cfg, model) {
   const key = credentialKey(cfg);
   const entry = modelCache.get(key) || { models: [], at: Date.now() };
-  const sttRefused = { ...(entry.sttRefused || {}), [providerOf(model)]: Date.now() };
-  modelCache.set(key, { ...entry, sttRefused });
+  const refused = { ...(entry.refusedProviders || {}), [providerOf(model)]: Date.now() };
+  modelCache.set(key, { ...entry, refusedProviders: refused });
+}
+
+/** The provider answered, so later turns may pick it again. */
+function forgetRefusal(cfg, model) {
+  const key = credentialKey(cfg);
+  const entry = modelCache.get(key);
+  if (!entry || !entry.refusedProviders) return;
+  const provider = providerOf(model);
+  if (!(provider in entry.refusedProviders)) return;
+  const refused = { ...entry.refusedProviders };
+  delete refused[provider];
+  modelCache.set(key, { ...entry, refusedProviders: refused });
 }
 /**
  * Run one turn with the model fallback: try the pinned id, then the ranked
  * candidates — only image-capable ones when the turn carries a picture — and
- * skip a provider that refused the whole provider on this turn. If every listed
- * id was refused, read the list again past the cache and try what appeared.
+ * skip a provider that refused the whole provider on this turn or a moment
+ * ago. If every listed id was refused, read the list again past the cache and
+ * try what appeared.
  *
  * `ask(model)` makes the upstream call and returns its Response. The first id
  * that answers with text is remembered for its tier so the next turn starts
@@ -411,8 +440,9 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
   let fatal = null;
   let detail = '';
   const tried = new Set();
-  // Providers that refused the whole provider on this turn: their other ids
-  // would answer the same way, so each is skipped without a call.
+  // Providers refused on this turn: their other ids answer the same way, so
+  // each is skipped without a call. Earlier turns' refusals are already kept
+  // out of the candidate list, which still offers them when nothing else is left.
   const deadProviders = new Set();
   const picked = wantsVision ? (tier === 'fast' ? 'visionFast' : 'vision') : tier;
 
@@ -439,6 +469,7 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
         // An id that answers with no text has not answered: the next one is.
         if (content.trim()) {
           rememberModel(cfg, candidate, picked);
+          forgetRefusal(cfg, candidate);
           return { ok: true, model: candidate, response, content, payload };
         }
         upstream = response;
@@ -451,7 +482,10 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
       // makes the next turn read the catalogue again instead of trusting it.
       if (modelRefused(response.status, detail)) {
         forgetModel(cfg, candidate);
-        if (providerRefused(response.status, detail)) deadProviders.add(providerOf(candidate));
+        if (providerRefused(response.status, detail)) {
+          deadProviders.add(providerOf(candidate));
+          rememberRefusal(cfg, candidate);
+        }
         continue;
       }
       // A rejected key answers the same way from every id, so stop here.
@@ -462,7 +496,10 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
       // Any other failure can still be this id (rate limited, provider down), so
       // the next candidate is worth the call. A 429 is the provider's accounts,
       // so the rest of that provider waits for another turn.
-      if (response.status === 429) deadProviders.add(providerOf(candidate));
+      if (response.status === 429) {
+        deadProviders.add(providerOf(candidate));
+        rememberRefusal(cfg, candidate);
+      }
     }
     return null;
   };
@@ -493,6 +530,7 @@ export {
   modelRefused,
   rememberModel,
   rememberRefusal,
+  forgetRefusal,
   transcribeCandidates,
   pickBestModel,
   pickFastModel,

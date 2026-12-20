@@ -15,6 +15,7 @@ import { handleSources } from './sources.mjs';
 import {
   answerWithFallback,
   credentialKey,
+  forgetRefusal,
   goneModels,
   modelCache,
   modelRefused,
@@ -548,7 +549,10 @@ async function transcribeUpstream(buffer, name, mime, cfg, language) {
   for (const model of candidates) {
     const out = await transcribeOnce(route, model, buffer, name, mime, language);
     if (out.ok) {
-      if (!cfg.sttKey) rememberModel(cfg, model, 'stt');
+      if (!cfg.sttKey) {
+        rememberModel(cfg, model, 'stt');
+        forgetRefusal(cfg, model);
+      }
       return out;
     }
     // Out of accounts, or refused by the key's allowlist: that provider is done

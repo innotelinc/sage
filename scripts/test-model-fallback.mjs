@@ -360,5 +360,52 @@ assert.equal(blind.status, 502, 'no image-capable model is a clear failure, not 
 assert.equal(blindBody.error, 'no_vision_model');
 assert.equal(calls.length, 0, 'no text-only model is asked to read a picture');
 
+/* ── a provider refused by the allowlist is skipped on the next turn too ── */
+reset({
+  models: () => ['agy/opus', 'nvidia/llama'],
+  reply: (model) =>
+    model.startsWith('agy/')
+      ? new Response(JSON.stringify({ error: { message: 'excluded by allowlist', code: 'permission_denied', type: 'permission_error' } }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        })
+      : ok(),
+});
+const refusedThen = await ask({ key: 'sk-remember-403-0001' });
+assert.equal(refusedThen.status, 200);
+assert.deepEqual(calls, ['agy/opus', 'nvidia/llama'], 'the first turn falls to the next provider');
+calls.length = 0;
+// The fast tier has no remembered model yet, and its ranking would try agy first.
+const afterRefusal = await ask({ key: 'sk-remember-403-0001', mode: 'note' });
+assert.equal(afterRefusal.status, 200);
+assert.deepEqual(calls, ['nvidia/llama'], 'the next turn does not try the refused provider again');
+
+/* ── a rate-limited provider is remembered the same way ── */
+reset({
+  models: () => ['agy/opus', 'nvidia/llama'],
+  reply: (model) =>
+    model.startsWith('agy/')
+      ? new Response(JSON.stringify({ error: { message: 'All accounts rate limited' } }), { status: 429 })
+      : ok(),
+});
+const limitedFirst = await ask({ key: 'sk-remember-429-0002' });
+assert.equal(limitedFirst.status, 200);
+calls.length = 0;
+const limitedNext = await ask({ key: 'sk-remember-429-0002', mode: 'note' });
+assert.equal(limitedNext.status, 200);
+assert.deepEqual(calls, ['nvidia/llama'], 'a provider that answered 429 is skipped on the next turn too');
+
+/* ── when every provider is in cooldown, they are tried anyway ── */
+reset({
+  models: () => ['agy/opus'],
+  reply: () => new Response(JSON.stringify({ error: { message: 'All accounts rate limited' } }), { status: 429 }),
+});
+const allBusyFirst = await ask({ key: 'sk-remember-all-0003' });
+assert.equal(allBusyFirst.status, 502, 'a turn with every provider rate limited is still an upstream error');
+calls.length = 0;
+const allBusyNext = await ask({ key: 'sk-remember-all-0003' });
+assert.equal(allBusyNext.status, 502);
+assert.ok(calls.length > 0, 'the cooldown does not leave the next turn with nothing to try');
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');
