@@ -78,8 +78,8 @@ the attribution guards, a Pages landing page, and one process with no dependenci
 - **Reads** — slides, photographs, handouts and pasted text become study notes, likely exam questions and gaps in the material.
 - **Answers** — one question, typed or photographed, with the answer first, the working behind it, a confidence bar and a line you can say out loud.
 - **Quizzes** — paste a whole paper or photograph the page; it answers in order, one decision at a time, with mark-earning points.
-- **Essays** — prompt plus rubric plus sources, argued and in your register, copyable or downloadable as Markdown.
-- **Evolves** — reviews its own session notes and rewrites behaviour traits that carry into the next class.
+- **Essays** — brief, rubric and your own reply, drafted with everything saved in the course — notes, quizzes, study-mode audio and recordings, readings, papers and documents — and written in your register. Defaults are 125 words and *as me*; the reply box starts clear and clears again after each draft. Copyable or downloadable as Markdown.
+- **Evolves** — reviews session notes, transcripts, writing and replies, then rewrites behaviour and *as me* voice traits from how you actually write and speak; those carry into the next class.
 
 ## Quick start
 
@@ -162,7 +162,8 @@ A web page cannot read an iPhone screen or a cast stream. This is what actually 
 | --- | --- | --- |
 | Android app — whole phone screen, in another app | **yes** | *Watch* → capture runs as a foreground service, so it keeps sampling while the course app is in front. The notification says when it is on |
 | Android Chrome — whole phone screen | **yes** | *Watch* → pick the screen. Chrome ends the capture when it leaves the foreground; the app does not |
-| Desktop browser — tab, window or screen | **yes** | *Watch* → pick the surface |
+| Desktop browser — tab, window or screen | **yes** | *Watch* → pick Entire screen and turn on “Share system audio”; a single window or tab stops when you leave it, so Sage drops that pick and asks again |
+| Windows desktop app — whole screen + other app's sound | **yes** | *Watch* → shares the primary screen and the system output (WASAPI loopback), so a lecture video, audiobook or podcast in another app is read too |
 | Mirrored iPhone (AirPlay to a Mac/PC) | **yes** | *Watch* the mirroring window |
 | iPhone screen directly | **yes, from the app** | *Watch* → the system broadcast sheet → start it, then switch to the course app. A ReplayKit broadcast extension keeps recording; notes are waiting when you return |
 | iPhone screen from a browser | **no** | A web page cannot start a broadcast — use the app, mirror it and use the **relay**, or upload a screen recording in *Read* |
@@ -197,7 +198,10 @@ and if the catalog cannot be read the app offers the store link rather than inve
 
 One toggle starts the behaviour that matters in a lecture: the mic and the screen run together, notes accumulate,
 and when a question shows up in the transcript it answers on its own — throttled to one answer every 45 seconds so
-it does not fill the room with text. Nothing to tap while the class is moving.
+it does not fill the room with text. Nothing to tap while the class is moving. When the shared screen carries sound
+(a video, an audiobook or a podcast in another app), that sound is mixed with the microphone instead of replacing
+it, so the room and the other app are both read. Answers are not spoken while that sound is being read, so Sage
+never transcribes its own voice.
 
 ## Reading another app on the same phone
 

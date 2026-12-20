@@ -6,7 +6,7 @@
  * stopped months earlier. A document now always goes to the network, and the cache is
  * only a fallback for the app itself while the copy in it is young.
  */
-const CACHE = 'sage-shell-v62';
+const CACHE = 'sage-shell-v65';
 // audio-chunk.js is listed because app.js imports it: a shell without it opens to a
 // page whose recorder never starts.
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/audio-chunk.js', '/shell.js', '/profile.js', '/icon.svg', '/manifest.webmanifest', '/search.js', '/understand.js', '/review.js', '/handoff.js', '/library.js', '/a11y.js', '/analysis.js', '/zip.js', '/bundle.js', '/recordings.js'];

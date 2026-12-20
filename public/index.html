@@ -36,7 +36,7 @@
     <title>Sage · course agent</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=4.9.9" />
+    <link rel="stylesheet" href="/styles.css?v=4.9.12" />
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -187,6 +187,13 @@
               </div>
             </div>
 
+            <div class="study-bar study-primary">
+              <button class="btn primary" id="btnStudy">Start study mode</button>
+              <span class="study-note" id="studyNote">Listens and watches at the same time, answers when a question appears.</span>
+            </div>
+
+            <p class="group-label">Or capture one channel</p>
+
             <div class="capture-grid">
               <button class="cap-btn" id="btnListen">
                 <span class="cap-ico" aria-hidden="true">🎙</span>
@@ -210,22 +217,19 @@
               </button>
             </div>
 
-            <div class="study-bar">
-              <button class="btn primary" id="btnStudy">Start study mode</button>
-              <span class="study-note" id="studyNote">Listens and watches at the same time, answers when a question appears.</span>
-            </div>
-
-            <div class="study-bar">
-              <button class="btn ghost small" id="btnListenMode" aria-live="polite">Listen: lecture</button>
-              <button class="btn ghost small" id="btnListenRetry" hidden>Start listening again</button>
-              <span class="study-note" id="listenNote">Lecture uses the microphone. Audiobook reads the sound another app is playing — press it first, then open the app and start the audio.</span>
-            </div>
-
-            <div class="study-bar">
-              <button class="btn ghost small" id="btnStudyWatch" aria-live="polite">Watch: screen</button>
-              <button class="btn ghost small" id="btnStudyCamera" aria-live="polite">Watch: camera</button>
-              <span class="study-note" id="watchNote">Watch the slides on screen, or point the camera at the board. One at a time.</span>
-            </div>
+            <details class="capture-options">
+              <summary>Capture options</summary>
+              <div class="study-bar">
+                <button class="btn ghost small" id="btnListenMode" aria-live="polite">Listen: lecture</button>
+                <button class="btn ghost small" id="btnListenRetry" hidden>Start listening again</button>
+                <span class="study-note" id="listenNote">Lecture uses the microphone. Audiobook reads the sound another app is playing — press it first, then open the app and start the audio.</span>
+              </div>
+              <div class="study-bar">
+                <button class="btn ghost small" id="btnStudyWatch" aria-live="polite">Watch: screen</button>
+                <button class="btn ghost small" id="btnStudyCamera" aria-live="polite">Watch: camera</button>
+                <span class="study-note" id="watchNote">Watch the slides on screen, or point the camera at the board. One at a time.</span>
+              </div>
+            </details>
 
             <div class="statusline">
               <span id="captureStatus" role="status" aria-live="polite">Idle. Nothing is being recorded.</span>
@@ -357,39 +361,62 @@
           <section class="panel" id="tab-essay" role="tabpanel" aria-labelledby="nav-essay" tabindex="-1">
             <div class="page-head">
               <h1>Essay</h1>
-              <p class="page-sub">Hand it the brief: photograph the prompt or drop in your notes, and the question and rubric fill themselves in from the page. The draft is then written from what you understand \— the notes, answers, quiz items and papers this course has already gathered, in your own words.</p>
+              <p class="page-sub">From the brief to a draft in your own voice. The essay is built from your reply and everything this course has saved — notes, quizzes, audio, readings and papers — and the reply box starts clear every time.</p>
             </div>
-            <input id="essayTopic" type="text" dir="auto" placeholder="Essay question or title" aria-label="Essay question or title" />
-            <textarea id="essayRubric" rows="3" dir="auto" aria-label="Rubric or marking notes" placeholder="Rubric / what earns marks \— filled in from the upload, editable"></textarea>
-            <div class="field-row">
-              <label class="file-btn">
-                <input type="file" id="essayFiles" accept="image/*,.txt,.md" hidden />
-                <span id="essayFilesLabel">＋ photo of the brief, or your notes</span>
-              </label>
-              <span class="mini muted" id="essayFileCount"></span>
-              <button type="button" class="mini" id="btnClearEssayFiles" hidden>clear</button>
+
+            <div class="card essay-step">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">1 · The brief</h2>
+                  <p class="mini muted">Photograph the prompt or drop in your notes. The question, rubric and material are read from the page.</p>
+                </div>
+              </div>
+              <input id="essayTopic" type="text" dir="auto" placeholder="Essay question or scenario" aria-label="Essay question or scenario" />
+              <textarea id="essayRubric" rows="3" dir="auto" aria-label="Rubric or marking notes" placeholder="Rubric or marking notes (read from the upload, editable)"></textarea>
+              <div class="field-row">
+                <label class="file-btn">
+                  <input type="file" id="essayFiles" accept="image/*,.txt,.md" hidden />
+                  <span id="essayFilesLabel">＋ photo of the brief, or your notes</span>
+                </label>
+                <span class="mini muted" id="essayFileCount"></span>
+                <button type="button" class="mini" id="btnClearEssayFiles" hidden>clear</button>
+              </div>
+              <p class="mini muted" id="briefStatus"></p>
+              <div class="thumbs" id="essayThumbs"></div>
             </div>
-            <p class="mini muted" id="briefStatus"></p>
-            <div class="thumbs" id="essayThumbs"></div>
-            <p class="mini"><strong>What you understand</strong> \— how this subject hangs together in your own words, and what you would argue. What this course has already gathered from the lectures, your answers, the quiz items and the practice exams is put here to start you off; edit it into your own voice, because this is what the draft is built on.</p>
-            <textarea id="essayUnderstand" rows="7" dir="auto" aria-label="What you understand about the subject" placeholder="In your own words: what this subject is really about, how the parts connect, the argument you would make\…"></textarea>
-            <div class="field-row">
-              <button type="button" class="mini" id="btnGatherUnderstand">gather from this course</button>
-              <span class="mini muted" id="understandCount"></span>
+
+            <div class="card essay-step">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">2 · In your own words</h2>
+                  <p class="mini muted">Describe what you learned and your reply to the question or scenario. Notes, quizzes, audio, readings and papers saved in this course are added automatically.</p>
+                </div>
+              </div>
+              <textarea id="essayUnderstand" rows="6" dir="auto" aria-label="In your own words, describe what you learned and your reply to the question or scenario" placeholder="In your own words, describe what you learned and your reply to the question or scenario…"></textarea>
+              <div class="field-row">
+                <button type="button" class="mini" id="btnClearUnderstand">clear reply</button>
+                <span class="mini muted" id="understandCount"></span>
+              </div>
             </div>
-            <div class="field-row">
-              <label class="inline-field">words <input id="essayWords" type="number" min="150" max="4000" step="50" value="800" /></label>
-              <label class="inline-field">tone
-                <select id="essayTone" aria-label="Essay register">
-                  <option value="">as me</option>
-                  <option value="academic">academic</option>
-                  <option value="punchy">punchy</option>
-                  <option value="reflective">reflective</option>
-                  <option value="technical">technical</option>
-                </select>
-              </label>
+
+            <div class="card essay-step">
+              <div class="card-head">
+                <h2 class="card-title">3 · The draft</h2>
+              </div>
+              <div class="field-row">
+                <label class="inline-field">words <input id="essayWords" type="number" min="50" max="4000" step="25" value="125" /></label>
+                <label class="inline-field">tone
+                  <select id="essayTone" aria-label="Essay tone">
+                    <option value="" selected>as me</option>
+                    <option value="academic">academic</option>
+                    <option value="punchy">punchy</option>
+                    <option value="reflective">reflective</option>
+                    <option value="technical">technical</option>
+                  </select>
+                </label>
+              </div>
+              <button class="btn primary block" id="btnEssay">Write it</button>
             </div>
-            <button class="btn primary block" id="btnEssay">Write it</button>
             <div class="result" id="essayResult" aria-live="polite" dir="auto" hidden>
               <div class="result-head">
                 <span class="result-tag">Draft</span>
@@ -507,42 +534,40 @@
 
           <section class="panel" id="tab-memory" role="tabpanel" aria-labelledby="nav-memory" tabindex="-1">
             <div class="page-head">
-              <h1>Memory</h1>
-              <p class="page-sub">What it has learned about this course and about you. Everything here is fed back in next time.</p>
+              <h1>Memory &amp; learning</h1>
+              <p class="page-sub">Sage learns from this course’s notes, answers and practice. Pick a learning action, then open exports only when you need them.</p>
             </div>
 
-            <div class="card">
-              <div class="card-head"><h2 class="card-title">Study pack</h2></div>
-              <div class="actions">
-                <button class="btn primary" id="btnEvolve">Evolve</button>
-                <button class="btn ghost" id="btnExport">Export</button>
-                <button class="btn ghost" id="btnPackExport">Study pack ↓</button>
-                <button class="btn ghost" id="btnPackImport">Import pack</button>
-                <button class="btn ghost" id="btnRevision">Revision sheet</button>
-                <button class="btn ghost" id="btnAnalysisPdf">Analysis PDF ↓</button>
-                <button class="btn ghost" id="btnAnalysisMd">Analysis .md ↓</button>
-                <button class="btn ghost" id="btnAnalysisJson">Analysis .json ↓</button>
-                <button class="btn ghost" id="btnAnalysisBundle">Analysis bundle ↓</button>
-                <button class="btn ghost" id="btnAnalysisAll">All courses ↓</button>
-                <button class="btn ghost danger" id="btnClearMemory">Wipe</button>
+            <div class="card memory-tools-card">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Learn and carry this course</h2>
+                  <p class="mini muted">Evolve learns how you write, reply and sound from this course’s notes, quizzes, writing and study audio. A study pack carries the course to another device.</p>
+                </div>
+              </div>
+              <div class="memory-primary-actions">
+                <button class="btn primary" id="btnEvolve">Evolve from this course</button>
+                <button class="btn" id="btnPackExport">Download study pack</button>
+                <button class="btn ghost" id="btnPackImport">Import study pack</button>
+                <button class="btn ghost" id="btnRevision">Make revision sheet</button>
                 <input type="file" id="packFile" accept=".json,application/json" hidden />
               </div>
-              <p class="mini muted" id="packStatus"></p>
-              <p class="mini muted">
-                A study pack is one file: what was said in class, what it learned and corrected, every answer and quiz
-                item with the reasoning, and the material it relied on. Import it on another device to carry the course
-                across, or print the revision sheet the night before.
-              </p>
-              <p class="mini muted">
-                To work on the course rather than carry it: the analysis export writes the transcript, notes, every
-                document in full, the answers, quizzes, essays and what it learned as one PDF to read, one Markdown
-                file to paste into a tool, and one JSON file to compute over. The bundle is a ZIP that adds the
-                lecture recording held on this device beside the transcript: a line marked (recording M:SS) is that
-                far into the audio file whose name says it starts there. Every lecture is kept on the device as its
-                own take, so a new Listen run does not erase the audio before it, and a bundle made after a reload
-                still carries all of it. <strong>All courses</strong> writes every course in the workspace into one
-                ZIP, one folder each.
-              </p>
+              <p class="mini muted" id="packStatus" role="status" aria-live="polite"></p>
+              <details class="memory-more">
+                <summary>More exports</summary>
+                <div class="memory-more-body">
+                  <p class="mini muted">Choose a format for this course, or download a bundle for backup and sharing.</p>
+                  <div class="memory-export-actions">
+                    <button class="btn ghost" id="btnExport">Export this course</button>
+                    <button class="btn ghost" id="btnAnalysisPdf">Analysis PDF</button>
+                    <button class="btn ghost" id="btnAnalysisMd">Analysis Markdown</button>
+                    <button class="btn ghost" id="btnAnalysisJson">Analysis JSON</button>
+                    <button class="btn ghost" id="btnAnalysisBundle">Course bundle ZIP</button>
+                    <button class="btn ghost" id="btnAnalysisAll">All courses ZIP</button>
+                  </div>
+                  <p class="mini muted">A course pack includes notes, answers and course material. The analysis ZIP also includes saved lecture audio from this device. “All courses” makes one folder for each course.</p>
+                </div>
+              </details>
             </div>
 
             <div class="card">
@@ -572,7 +597,7 @@
             </div>
 
             <div class="card">
-              <div class="card-head"><h2 class="card-title">Evolved behaviour</h2></div>
+              <div class="card-head"><h2 class="card-title">Evolved behaviour and voice</h2></div>
               <div id="traitsList" class="chips"></div>
             </div>
 
@@ -591,6 +616,12 @@
             <div class="card">
               <div class="card-head"><h2 class="card-title">Evolution log</h2></div>
               <div id="evolutionLog" class="stack"></div>
+            </div>
+
+            <div class="card memory-clear-card">
+              <div class="card-head"><h2 class="card-title">Clear learned notes</h2></div>
+              <p class="mini muted">This removes this course’s notes and learned behaviour. It does not delete your course or its documents.</p>
+              <button class="btn ghost danger" id="btnClearMemory">Clear this course’s memory</button>
             </div>
           </section>
         </main>
@@ -888,7 +919,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=6.0.2"></script>
+    <script type="module" src="/app.js?v=6.0.5"></script>
     <script type="module" src="/shell.js?v=5.1.2"></script>
     <script type="module" src="/profile.js?v=3.3.0"></script>
   </body>

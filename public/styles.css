@@ -445,9 +445,18 @@ main {
 }
 .panel:focus { outline: none; }
 
-.page-head { margin-bottom: var(--s5); }
-.page-head h1 { font-size: 26px; line-height: 1.2; letter-spacing: -0.03em; }
-.page-sub { margin-top: var(--s2); max-width: 68ch; color: var(--muted); font-size: 14px; }
+.page-head { margin-bottom: var(--s6); }
+.page-head h1 { font-size: clamp(24px, 2.6vw, 32px); line-height: 1.15; letter-spacing: -0.035em; }
+.page-sub { margin-top: var(--s2); max-width: 68ch; color: var(--muted); font-size: 14px; line-height: 1.65; }
+.panel.active > .page-head { padding-bottom: var(--s4); border-bottom: 1px solid var(--line); }
+.panel.active > .page-head .actions { margin-bottom: 0; }
+.panel.active > .page-head + textarea,
+.panel.active > .page-head + input:not([type='file']),
+.panel.active > .page-head + .file-btn { margin-top: var(--s4); }
+.panel.active > .page-head + textarea { min-height: 132px; }
+.panel.active > .page-head + .file-btn { min-height: 58px; }
+.panel.active > .page-head + .file-btn + .thumbs,
+.panel.active > .page-head + .file-btn + .thumbs + .foundation-hint { margin-top: var(--s2); }
 
 h3 { font-size: 16px; }
 h4 { font-size: 13px; }
@@ -469,7 +478,7 @@ h4 { font-size: 13px; }
   border: 1px solid var(--line);
   border-radius: var(--r5);
 }
-.card { padding: var(--s4) var(--s5); margin-bottom: var(--s4); }
+.card { padding: var(--s5); margin-bottom: var(--s4); box-shadow: var(--shadow-1); }
 .card-head {
   display: flex;
   align-items: center;
@@ -477,7 +486,47 @@ h4 { font-size: 13px; }
   gap: var(--s3);
   margin-bottom: var(--s3);
 }
-.card-title { font-size: 15px; font-weight: 600; }
+.card-title { font-size: 16px; font-weight: 650; }
+.card-head > div { min-width: 0; }
+.card-head > div > .mini { margin-top: var(--s1); max-width: 66ch; line-height: 1.55; }
+.memory-primary-actions,
+.memory-export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.memory-primary-actions { margin: var(--s3) 0 var(--s2); }
+.memory-primary-actions .btn { min-height: 42px; }
+.memory-more {
+  margin-top: var(--s4);
+  border: 1px solid var(--line);
+  border-radius: var(--r4);
+  background: var(--surface-2);
+}
+.memory-more > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: var(--s2) var(--s4);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.memory-more > summary::-webkit-details-marker { display: none; }
+.memory-more > summary::before { content: '\25B8'; color: var(--muted); transition: transform 0.16s var(--ease); }
+.memory-more[open] > summary::before { transform: rotate(90deg); }
+.memory-more > summary:hover { color: var(--text); }
+.memory-more > summary:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: var(--r4); }
+.memory-more-body { padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
+.memory-more-body > .mini { max-width: 72ch; line-height: 1.6; }
+.memory-export-actions { margin: var(--s3) 0; }
+.memory-clear-card { border-color: color-mix(in srgb, var(--danger) 28%, var(--line)); }
+.memory-clear-card .btn { min-height: 40px; margin-top: var(--s3); }
+.essay-step .card-head { align-items: flex-start; margin-bottom: var(--s4); }
+.essay-step .card-head > div > .mini { max-width: 72ch; }
+.essay-step input[type='text'] { margin-bottom: var(--s3); }
+.essay-step .field-row:last-child { margin-bottom: 0; }
+.essay-step .btn.block { margin-top: var(--s2); }
+.essay-step #essayWords { width: 88px; }
 
 /* ── setup notice ──────────────────────────────────────────────── */
 .setup {
@@ -534,6 +583,43 @@ h4 { font-size: 13px; }
   background: linear-gradient(180deg, var(--brand-soft), transparent);
 }
 .study-note { font-size: 12.5px; color: var(--muted); max-width: 52ch; }
+.study-primary { margin-bottom: var(--s4); }
+.group-label { margin: 0 0 var(--s2); font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.capture-options {
+  margin: var(--s4) 0 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r4);
+  background: var(--surface);
+}
+.capture-options > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  padding: var(--s2) var(--s4);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  cursor: pointer;
+  list-style: none;
+}
+.capture-options > summary::-webkit-details-marker { display: none; }
+.capture-options > summary::before {
+  content: '\25B8';
+  font-size: 11px;
+  color: var(--muted);
+  transition: transform 0.16s var(--ease);
+}
+.capture-options[open] > summary::before { transform: rotate(90deg); }
+.capture-options > summary:hover { color: var(--text); background: var(--surface-2); border-radius: var(--r4); }
+.capture-options > summary:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; border-radius: var(--r4); }
+.capture-options > .study-bar {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+.capture-options > .study-bar:last-child { border-radius: 0 0 var(--r4) var(--r4); }
 
 .statusline {
   display: flex;
@@ -1115,7 +1201,7 @@ body.sage-kb dialog {
   .sidebar-close { display: inline-flex; }
   .menu-btn { display: inline-flex; }
   main { padding-top: var(--s5); }
-  .page-head h1 { font-size: 22px; }
+  .page-head h1 { font-size: 24px; }
 }
 
 @media (max-width: 560px) {
@@ -1123,7 +1209,15 @@ body.sage-kb dialog {
   .grid2 .span2 { grid-column: auto; }
   .actions .btn { flex: 1 1 auto; }
   .palette { margin-top: 6vh; }
-  .page-head h1 { font-size: 20px; }
+  .page-head h1 { font-size: 22px; }
+  .card { padding: var(--s4); }
+  .page-head { margin-bottom: var(--s5); }
+  .memory-primary-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .memory-primary-actions .btn { min-width: 0; }
+  .memory-primary-actions #btnEvolve { grid-column: 1 / -1; }
+  .memory-export-actions { display: grid; grid-template-columns: 1fr; }
+  .memory-export-actions .btn { width: 100%; justify-content: flex-start; }
+  .panel.active > .page-head + textarea { min-height: 112px; }
 }
 
 /* ── motion & contrast preferences ─────────────────────────────── */

@@ -6,7 +6,7 @@
  * answer, then points a window at it. No remote origin, no CORS, and the
  * gateway key lives in the same localStorage the browser build uses.
  */
-import { app, BrowserWindow, desktopCapturer, session, shell } from 'electron';
+import { app, BrowserWindow, desktopCapturer, screen, session, shell } from 'electron';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -101,18 +101,47 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   // Watch captures the screen. Chromium would otherwise show a picker that only
-  // exists in a browser; on the desktop app, share the primary screen directly so
-  // the lecture keeps being sampled after you switch to another window.
+  // exists in a browser; on the desktop app, share a whole screen directly so
+  // the lecture keeps being sampled after you switch to another window. The
+  // sound that comes with it is the system output (WASAPI loopback on Windows),
+  // so an audiobook, video or podcast playing in another app is read as well.
   session.defaultSession.setDisplayMediaRequestHandler(
     (request, callback) => {
+      let answered = false;
+      const reply = (streams) => {
+        if (answered) return;
+        answered = true;
+        // The request can be cancelled while the sources are listed; Electron
+        // throws if the callback is called after that.
+        try {
+          callback(streams);
+        } catch {
+          /* request already gone */
+        }
+      };
       desktopCapturer
         .getSources({ types: ['screen'] })
         .then((sources) => {
-          const primary = sources.find((source) => source.id.startsWith('screen:')) || sources[0];
-          if (primary) callback({ video: primary });
-          else callback({});
+          if (!sources.length) return reply({});
+          // Match the primary display by its id, so a multi-monitor desktop shares
+          // the screen the app is on rather than whichever source comes first.
+          let primaryId = '';
+          try {
+            primaryId = String(screen.getPrimaryDisplay().id);
+          } catch {
+            /* no display metadata */
+          }
+          const primary =
+            sources.find((source) => String(source.display_id) === primaryId) ||
+            sources.find((source) => source.id.startsWith('screen:')) ||
+            sources[0];
+          const streams = { video: primary };
+          // Loopback carries what the other app is playing. Without it the share
+          // had no sound, so Watch heard the picture and nothing else.
+          if (request.audioRequested && process.platform === 'win32') streams.audio = 'loopback';
+          reply(streams);
         })
-        .catch(() => callback({}));
+        .catch(() => reply({}));
     },
     // The OS picker lets you choose a single window, and a window capture pauses
     // as soon as that window is not in front — which is exactly when a lecture

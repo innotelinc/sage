@@ -53,6 +53,19 @@ live and success state. Neutral surfaces, radii and type follow the reference.
   on the trigger, and `Escape` to close.
 - **Install** — a real install button, shown only when the browser fires
   `beforeinstallprompt`.
+- **Clear actions by purpose** — Memory puts evolution and the study pack first,
+  keeps the many report formats under *More exports*, and moves destructive
+  memory clearing to its own section. Each workspace panel uses the same heading,
+  card, field, and action spacing so the next step is easy to find.
+- **Essay from your own reply** — the Essay panel is three numbered steps (brief,
+  your reply, draft). The reply box starts clear and is cleared again after a
+  draft; words default to 125 and tone to *as me*. Every draft receives the full
+  saved course digest — notes, quizzes, study-mode audio, readings, papers and
+  documents — plus evolved voice traits, and brief material stays in the prompt
+  rather than in the reply box.
+- **Evolve from how you write and speak** — persona evolution reads the user's
+  own writing, replies, essays, answers and the study-mode/recording transcripts,
+  so the *as me* voice keeps learning their rhythm, vocabulary and register.
 
 ## Accessibility
 

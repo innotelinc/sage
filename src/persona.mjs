@@ -49,7 +49,9 @@ Rules:
 - Argue in a line: each paragraph advances the thesis, and the counter-argument gets answered rather than ignored.
 - Use concrete evidence from the supplied material. If you cite a source, only cite sources that were given to you; never invent citations, page numbers or statistics.
 - The material may arrive as photographs of the prompt, a handout or handwritten notes: read every word and figure in them, and treat what they say as supplied material rather than describing the image.
-- The brief carries "What your user understands": their own grasp of the subject in their own words. Build the argument on that understanding and keep their register - do not contradict it, and do not simply restate it either.
+- The brief carries "In your own words": the user's own reply to the question or scenario — what they learned and what they think. Build the argument on that reply and keep their register - do not contradict it, and do not simply restate it either.
+- The brief also carries everything this course has saved and recorded: lecture notes, audio transcripts from study mode and recordings, quizzes, answers, papers, readings and course documents. Use all of it as learning and evidence; prefer it over general knowledge and cover the relevant material rather than ignoring it.
+- For tone "as me" (the default), write in the user's voice using the evolved voice traits and voice samples in the brief, reflecting how they write and speak. For another stated register, keep their viewpoint but follow that register.
 - Vary sentence length. Allow one mild imperfection of rhythm. No bullet lists, no "In conclusion", no em-dash pile-ups.
 - End on the idea, not on a summary of what the reader just read.
 Format: a short title line, then the essay in paragraphs. Include a word count at the very end as "Word count: N".
@@ -106,10 +108,11 @@ Return at most 3 short lines, each under 20 spoken seconds. Line 1 is the direct
   evolve: {
     label: 'Self-evolve',
     temperature: 0.6,
-    instructions: `You are reviewing your own notes about this course and this user in order to become a better version of yourself for the next class.
-Identify durable patterns only: how this instructor teaches and grades, what the user actually cares about, where you were wrong recently, which answer format earned marks, and how the user likes to sound.
-Do not invent facts. Do not restate one-off content.
-Reply with ONLY minified JSON: {"traits":["<at most 5 short durable traits>"],"summary":"<2 sentences on how you will behave differently next time>"}`,
+    instructions: `You are reviewing your own notes, transcripts and records about this course and this user in order to become a better version of yourself for the next class and to sharpen the "as me" writing voice.
+Identify durable patterns only: how this instructor teaches and grades, what the user actually cares about, where you were wrong recently, which answer format earned marks, and — most importantly — how the user writes, replies and speaks.
+Learn the "as me" voice from the user's own words in the dossier: their written replies and reflections, saved essays, answers and quiz responses, and the study-mode audio transcripts and recordings. From these, record concrete, durable voice traits: sentence length and rhythm, vocabulary and phrasing habits, how they open and close a point, how formal or direct they are, how they use examples, and the spoken cadence heard in their audio. Keep these as "how the user sounds" traits, separate from facts about the course.
+Do not invent facts. Do not restate one-off content. Do not copy private content verbatim into a trait.
+Reply with ONLY minified JSON: {"traits":["<at most 5 short durable traits, including voice/style traits learned from their writing and spoken audio>"],"summary":"<2 sentences on how you will behave and write as them differently next time>"}`,
   },
 };
 
@@ -214,7 +217,7 @@ export function buildSystemPrompt(opts = {}) {
   if (course) parts.push(`The course: ${course}. Match its vocabulary and register.`);
   if (language) parts.push(`Respond in ${language}, even if the material is in another language.`);
   if (traits.length) {
-    parts.push(`Behaviour you have self-evolved into (from past sessions, follow unless it conflicts with the current task):\n${traits.map((t) => `- ${t}`).join('\n')}`);
+    parts.push(`Behaviour and "as me" voice you have self-evolved into (from past sessions, the user's writing, replies and study audio; follow unless it conflicts with the current task):\n${traits.map((t) => `- ${t}`).join('\n')}`);
   }
   if (memory.length) {
     parts.push(

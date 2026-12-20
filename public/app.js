@@ -19,7 +19,7 @@ function resetContentScroll() {
   window.scrollTo({ top: 0 });
 }
 import { searchCourses } from './search.js';
-import { gatherUnderstanding } from './understand.js';
+import { gatherEvolution, gatherUnderstanding } from './understand.js';
 import { analysisMarkdown, analysisPdf, buildAnalysis } from './analysis.js';
 import { analysisBundle, bundleName, workspaceBundle, workspaceBundleName } from './bundle.js';
 import {
@@ -929,6 +929,8 @@ const cap = {
   listenWait: false,
   soundWatch: null,
   soundContext: null,
+  // Mixes the microphone and the shared screen sound into one stream (study mode).
+  mixContext: null,
   // One context for every chunk of a run: the page has a small budget of them.
   audioContext: null,
   restarting: false,
@@ -1203,20 +1205,23 @@ function startRecognition(SR) {
     if (event.error === 'not-allowed') {
       toast(micBlockedMessage({ name: 'NotAllowedError' }), 'error');
       stopListening();
-    } else if (event.error === 'service-not-allowed') {
-      // WKWebView ships no dictation service even when the mic grant is fine,
-      // so this is not a permission failure and must not be reported as one.
-      dictationOff = true;
-      toast('On-device dictation is unavailable here — using server transcription.', 'error');
-      stopListening();
-      setTimeout(function () {
-        if (!cap.listenOn) startListening();
-      }, 400);
     } else if (event.error === 'audio-capture') {
       toast('No microphone found.', 'error');
       stopListening();
     } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
-      toast(`Speech recognition: ${event.error}`, 'error');
+      // WKWebView ships no dictation service and desktop Chromium has no speech
+      // backend: this is not a permission failure. Switch this run to server
+      // transcription on the same stream instead of going silent or tearing down
+      // the screen sound that study mode just attached.
+      dictationOff = true;
+      try {
+        rec.abort?.();
+      } catch {
+        /* already stopped */
+      }
+      if (cap.recog === rec) cap.recog = null;
+      toast('On-device dictation is unavailable here — using server transcription.', 'error');
+      if (cap.listenOn && cap.recorder?.state !== 'recording') startRecorder();
     }
   };
   rec.onend = () => {
@@ -1422,7 +1427,7 @@ async function startDeviceAudio() {
   const audio = stream.getAudioTracks();
   if (!audio.length) {
     stream.getTracks().forEach((track) => track.stop());
-    awaitNoteSound('That share carried no sound.');
+    awaitNoteSound('That share carried no sound. Pick Entire screen and turn on “Share system audio” in the sheet.');
     return;
   }
   // The picture was the price of the sound. Stop it before anything is drawn.
@@ -1647,29 +1652,136 @@ function setListenState(text) {
  * audiobook playing in another window. It is read into the same transcript the
  * microphone feeds, once, and never kept as a recording.
  */
+/* One stream out of several: the microphone and the shared screen sound together. */
+function mixAudioStreams(streams) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const usable = streams.filter((stream) =>
+    (stream?.getAudioTracks?.() || []).some((track) => track.readyState === 'live')
+  );
+  if (!Ctx || !usable.length) return usable[0] || null;
+  try {
+    cap.mixContext?.close?.().catch?.(() => {});
+  } catch {
+    /* already closed */
+  }
+  let ctx;
+  let dest;
+  let mixed = 0;
+  try {
+    ctx = new Ctx();
+    dest = ctx.createMediaStreamDestination();
+    for (const stream of usable) {
+      const live = stream.getAudioTracks().filter((track) => track.readyState === 'live');
+      try {
+        ctx.createMediaStreamSource(new MediaStream(live)).connect(dest);
+        mixed += 1;
+      } catch {
+        /* one source could not be mixed; the others still are */
+      }
+    }
+  } catch {
+    try {
+      ctx?.close?.();
+    } catch {
+      /* ignore */
+    }
+    return usable[0];
+  }
+  if (!mixed) {
+    try {
+      ctx.close();
+    } catch {
+      /* ignore */
+    }
+    return usable[0];
+  }
+  ctx.resume?.().catch?.(() => {});
+  cap.mixContext = ctx;
+  return dest.stream;
+}
+
+/*
+ * Watch carries the sound of what it watches: a lecture recording, a video, an
+ * audiobook playing in another app. When study mode already has the microphone
+ * open, the two are mixed so the room is still heard as well as the other app.
+ * It is read into the same transcript the microphone feeds, once, and never
+ * kept as a recording on its own.
+ */
 function attachWatchedAudio(tracks) {
   if (!tracks.length) return;
-  if (cap.listenOn && cap.listenMode === 'lecture') stopListening();
-  cap.deviceStream = new MediaStream(tracks);
-  cap.captureStream = cap.deviceStream;
-  cap.keepRecordings = false;
+  const device = new MediaStream(tracks);
+  const micLive = (cap.micStream?.getAudioTracks?.() || []).some((track) => track.readyState === 'live');
+  // A second share replaces the first sound rather than stacking on it.
+  cap.deviceStream?.getTracks().forEach((track) => track.stop());
+  cap.deviceStream = device;
+  cap.watchAudio = true;
   // Watch already carries the sound it needs from the first frame, so it does not
   // wait for a level reading the way a share opened ahead of playback does.
   cap.heardSound = true;
-  cap.watchAudio = true;
-  cap.listenOn = true;
-  cap.audioStart = cap.audioStart || Date.now();
+  cap.listenWait = false;
+  cap.sourceLost = false;
+  cap.quietSince = 0;
+  // Never keep the mixed stream: it contains audio from another app. Normal
+  // mic-only runs still keep their local recording after Watch is detached.
+  cap.keepRecordings = false;
+  if (!cap.listenOn) {
+    cap.listenOn = true;
+    cap.audioStart = cap.audioStart || Date.now();
+  }
+  if (micLive) {
+    // Dictation only hears the microphone; the mixed recorder replaces it.
+    try {
+      cap.recog?.stop();
+    } catch {
+      /* ignore */
+    }
+    cap.recog = null;
+  }
+  cap.captureStream = micLive ? mixAudioStreams([cap.micStream, device]) || device : device;
   tracks[0].addEventListener('ended', () => {
-    if (!cap.watchAudio) return;
-    cap.watchAudio = false;
-    stopListening();
+    if (cap.deviceStream === device) detachWatchAudio();
   });
-  startRecorder();
+  // Restart the chunk on the new source; the old chunk is still uploaded.
+  if (cap.recorder?.state === 'recording') cap.recorder.stop();
+  else startRecorder();
   if (!cap.noteTimer) {
     cap.noteTimer = setInterval(flushTranscript, Math.max(8, state.settings.noteIntervalSec) * 1000);
   }
   updateStatus();
-  toast('Reading the sound with the picture — no audio is kept.');
+  toast(
+    micLive
+      ? 'Reading the room and the shared sound with the picture.'
+      : 'Reading the sound with the picture — no audio is kept.'
+  );
+}
+
+/* The shared sound ended or the share stopped: the microphone keeps the run going. */
+function detachWatchAudio() {
+  cap.watchAudio = false;
+  const micLive = (cap.micStream?.getAudioTracks?.() || []).some((track) => track.readyState === 'live');
+  try {
+    cap.mixContext?.close?.();
+  } catch {
+    /* already closed */
+  }
+  cap.mixContext = null;
+  cap.deviceStream?.getTracks().forEach((track) => track.stop());
+  cap.deviceStream = null;
+  if (!cap.listenOn) {
+    updateStatus();
+    return;
+  }
+  if (micLive && cap.micStream && cap.listenMode === 'lecture') {
+    cap.captureStream = null;
+    cap.keepRecordings = true;
+    cap.heardSound = false;
+    if (cap.recorder?.state === 'recording') cap.recorder.stop();
+    else startRecorder();
+    setListenState('');
+    updateStatus();
+    return;
+  }
+  stopListening();
 }
 
 async function startListening() {
@@ -1756,6 +1868,12 @@ function stopListening() {
     /* already closed */
   }
   cap.soundContext = null;
+  try {
+    cap.mixContext?.close?.();
+  } catch {
+    /* already closed */
+  }
+  cap.mixContext = null;
   const retry = $('btnListenRetry');
   if (retry) retry.hidden = true;
   cap.audioStart = 0;
@@ -1824,6 +1942,20 @@ async function toggleWatch() {
   }
   const track = cap.screenStream.getVideoTracks()[0];
   const surface = track && track.getSettings ? track.getSettings().displaySurface : '';
+  // A tab or one window stops updating the moment another app comes to the
+  // front, which is exactly when study mode needs to see it. Drop that pick and
+  // ask for the entire screen again instead of pretending the capture works.
+  if (surface === 'browser' || surface === 'window') {
+    cap.screenStream.getTracks().forEach((t) => t.stop());
+    cap.screenStream = null;
+    toast(
+      surface === 'browser'
+        ? 'You shared one tab, which stops when you leave it. Press Watch again and pick Entire screen.'
+        : 'You shared one window, which pauses when you leave it. Press Watch again and pick Entire screen.',
+      'error'
+    );
+    return;
+  }
   track?.addEventListener('ended', () => {
     // The browser's own "stop sharing" was pressed, or the shared tab closed.
     // Saying so beats looking silently broken.
@@ -1838,12 +1970,13 @@ async function toggleWatch() {
   attachVideo(cap.screenStream, 'screen');
   startSnapLoop();
   updateStatus();
-  if (surface === 'browser') {
-    toast('You shared one tab — that ends the moment you leave it. Share the entire screen to keep watching another app.', 'error');
-  } else if (surface === 'window') {
-    toast('You shared one window — capture pauses the moment you leave it. Share the entire screen to keep watching another app.', 'error');
-  } else {
-    toast('Watching the shared screen.');
+  if (!watchedAudio.length) {
+    toast(
+      surface === 'monitor'
+        ? 'Watching the whole screen, but the share carried no sound. Press Watch again and turn on “Share system audio” to hear the other app.'
+        : 'Watching the shared screen. The share carried no sound — hearing another app needs a browser that shares system audio.',
+      'error'
+    );
   }
 }
 
@@ -1984,6 +2117,9 @@ function stopWatch() {
   cap.screenStream?.getTracks().forEach((t) => t.stop());
   cap.screenStream = null;
   cap.screenVideo = null;
+  // Stopping the share also ends the sound that came with it. A microphone that
+  // is still open (study mode) keeps reading the room.
+  if (cap.watchAudio) detachWatchAudio();
   if (!cap.cameraOn) stopSnapLoop();
   updateStatus();
 }
@@ -2465,7 +2601,7 @@ function renderMemory() {
   const traits = $('traitsList');
   traits.innerHTML = '';
   if (!state.persona.traits.length) {
-    traits.innerHTML = '<p class="mini muted">Hit Evolve after a class — it rewrites how it behaves next time.</p>';
+    traits.innerHTML = '<p class="mini muted">Hit Evolve after a class, quiz or recording — it learns how you write and sound, then behaves differently next time.</p>';
   }
   state.persona.traits.forEach((trait, index) => {
     const chip = document.createElement('div');
@@ -2491,13 +2627,18 @@ async function evolve() {
   const button = $('btnEvolve');
   busy(button, true);
   try {
-    const dossier = [
-      `Course: ${state.persona.course || 'unspecified'}`,
-      `Current behaviour traits: ${state.persona.traits.join('; ') || 'none yet'}`,
-      `Durable notes:\n${state.memory.slice(-60).map((m) => `- ${m}`).join('\n') || '- none'}`,
-      `Recent class notes:\n${state.session.notes.slice(-12).map((n) => `- ${n.text.slice(0, 300)}`).join('\n') || '- none'}`,
-    ].join('\n\n');
-    const res = await agent('evolve', { text: dossier });
+    // The user's writing, their replies and the study-mode/recording transcripts
+    // are part of the dossier, so "as me" learns how they actually write and speak.
+    const gathered = gatherEvolution({
+      persona: state.persona,
+      memory: state.memory,
+      history: state.history,
+      session: state.session,
+    });
+    if (gathered.empty) {
+      throw new Error('Nothing saved in this course yet — take notes, answer a question or record study mode first.');
+    }
+    const res = await agent('evolve', { text: gathered.text });
     const traits = Array.isArray(res.structured?.traits) ? res.structured.traits.map(String) : [];
     const summary = String(res.structured?.summary || res.reply || '').trim();
     if (!traits.length && !summary) throw new Error('Nothing durable to learn yet.');
@@ -2513,7 +2654,7 @@ async function evolve() {
     if (res.notes?.length) addMemory(res.notes, 'evolve');
     renderMemory();
     persist();
-    toast('Evolved. Next class it behaves differently.');
+    toast('Evolved. Next class it writes and answers more like you.');
   } catch (error) {
     toast(`Evolve failed: ${error.message}`, 'error');
   } finally {
@@ -3162,6 +3303,9 @@ function cleanForSpeech(text) {
 
 async function speak(text) {
   if (!text) return;
+  // Another app's sound is being read: speaking here would be captured as the next
+  // thing heard and loop back into the transcript.
+  if (cap.watchAudio || (cap.listenOn && cap.listenMode === 'audiobook')) return;
   const clean = cleanForSpeech(text);
   if (!clean) return;
 
@@ -3843,7 +3987,7 @@ async function submitPaper(auto = false) {
 /* ── essay tab ─────────────────────────────────────────────── */
 /* An item is either a photograph still to be read, or notes already in text. */
 const essayFiles = [];
-let understandEdited = false;
+let briefMatter = '';
 
 function syncEssayCount() {
   $('essayFileCount').textContent = essayFiles.length ? `${essayFiles.length} attached` : '';
@@ -3851,8 +3995,11 @@ function syncEssayCount() {
 }
 function clearEssayFiles() {
   essayFiles.length = 0;
+  briefMatter = '';
   renderThumbs($('essayThumbs'), essayFiles, syncEssayCount);
   syncEssayCount();
+  const status = $('briefStatus');
+  if (status) status.textContent = '';
 }
 
 function updateUnderstandCount() {
@@ -3860,31 +4007,9 @@ function updateUnderstandCount() {
   const label = $('understandCount');
   if (!field || !label) return;
   const words = field.value.trim() ? field.value.trim().split(/\s+/).length : 0;
-  label.textContent = words ? `${words} word${words === 1 ? '' : 's'} to build on` : 'nothing gathered yet';
-}
-
-/* The course's own material, gathered as the base of the draft. The user's
-   sentences are never overwritten without being asked. */
-function renderUnderstanding({ force = false } = {}) {
-  const field = $('essayUnderstand');
-  if (!field) return null;
-  const gathered = gatherUnderstanding({
-    persona: state.persona,
-    memory: state.memory,
-    history: state.history,
-    session: state.session,
-  });
-  const hasOwn = Boolean(field.value.trim()) && understandEdited;
-  if (force && hasOwn && !confirm('Replace what you have written with a fresh gathering from this course? Your own sentences will be lost.')) {
-    updateUnderstandCount();
-    return gathered;
-  }
-  if (force || !field.value.trim()) {
-    field.value = gathered.text;
-    understandEdited = false;
-  }
-  updateUnderstandCount();
-  return gathered;
+  label.textContent = words
+    ? `${words} word${words === 1 ? '' : 's'} from you · saved course material is added too`
+    : 'Notes, quizzes, audio, readings and papers from this course are added automatically';
 }
 
 /* The brief: the question and the rubric, read off the page that was handed
@@ -3910,11 +4035,11 @@ async function readBrief() {
       maxTokens: 1600,
     });
     const brief = res.structured || {};
-    const filled = [];
+    const read = [];
     const question = String(brief.question || '').trim();
     if (question && !$('essayTopic').value.trim()) {
       $('essayTopic').value = question.slice(0, 300);
-      filled.push('the question');
+      read.push('the question');
     }
     const requirements = Array.isArray(brief.requirements) ? brief.requirements : [];
     const rubric = [String(brief.rubric || '').trim(), ...requirements.map((item) => String(item).trim())]
@@ -3922,31 +4047,21 @@ async function readBrief() {
       .join('\n');
     if (rubric && !$('essayRubric').value.trim()) {
       $('essayRubric').value = rubric.slice(0, 1200);
-      filled.push('the rubric');
+      read.push('the rubric');
     }
     const matter = String(brief.matter || '').trim();
     if (matter) {
-      const field = $('essayUnderstand');
-      if (field && !field.value.includes('From the brief you uploaded')) {
-        const bullets = matter
-          .split(/\n+/)
-          .map((item) => item.replace(/^[-*]\s*/, '').trim())
-          .filter(Boolean)
-          .map((item) => `- ${item}`)
-          .join('\n');
-        field.value = `${field.value.trim() ? field.value.trim() + '\n\n' : ''}## From the brief you uploaded\n${bullets}`;
-        understandEdited = false;
-        updateUnderstandCount();
-        filled.push('the material');
-      }
+      // Material on the brief is kept in the prompt, not in the user's reply box.
+      briefMatter = matter.slice(0, 8000);
+      read.push('the material');
     }
     const note = String(brief.note || '').trim();
     if (status) {
-      status.textContent = filled.length
-        ? `Filled in ${filled.join(', ')} from the upload. Everything is editable.${note ? ` ${note}` : ''}`
-        : `Nothing to fill in: ${note || 'the upload did not read as a brief'}`;
+      status.textContent = read.length
+        ? `Read from the upload: ${read.join(', ')}.${note ? ` ${note}` : ''}`
+        : `Nothing to add from that upload: ${note || 'it did not read as a brief'}`;
     }
-    if (!filled.length && !matter) toast(status ? status.textContent : 'Nothing to fill in.');
+    if (!read.length) toast(status ? status.textContent : 'Nothing to add from that upload.');
   } catch (error) {
     if (status) status.textContent = `Could not read the brief: ${error.message}`;
     toast(`Brief not read: ${error.message}`, 'error');
@@ -3981,41 +4096,56 @@ async function onEssayFiles(event) {
 let lastEssay = '';
 async function writeEssay() {
   const topic = $('essayTopic').value.trim();
-  if (!topic && !essayFiles.length) {
-    toast('Give it the essay question, or attach a photo of it.');
+  const reply = $('essayUnderstand').value.trim();
+  if (!topic && !essayFiles.length && !reply) {
+    toast('Give it the essay question or scenario, then describe what you learned and your reply in your own words.');
     $('essayTopic').focus();
     return;
   }
-  const words = Math.max(150, Math.min(4000, Number($('essayWords').value) || 800));
+  const wordInput = Number($('essayWords').value);
+  const words = Math.max(50, Math.min(4000, Number.isFinite(wordInput) && wordInput > 0 ? wordInput : 125));
   const tone = $('essayTone').value;
+  const asMe = !tone || tone === 'as me';
   const rubric = $('essayRubric').value.trim();
-  // What they understand is the base of the draft. The gathered material stands
-  // in only when they have not written it themselves.
+  // The draft is built from the user's own reply and everything this course has
+  // saved — notes, study audio, quizzes, answers, papers, readings and documents.
   const gathered = gatherUnderstanding({
     persona: state.persona,
     memory: state.memory,
     history: state.history,
     session: state.session,
+    foundation: state.foundation,
   });
-  const understand = $('essayUnderstand').value.trim() || gathered.text;
-  const style = gathered.voice.join(' ');
+  const style = gathered.voice.join('\n---\n');
+  const traits = Array.isArray(state.persona.traits) ? state.persona.traits.slice(-12) : [];
   const button = $('btnEssay');
   busy(button, true);
   $('essayResult').hidden = true;
   try {
     const brief = [
-      topic ? `Essay question: ${topic}` : 'Essay question: read it from the attached photo.',
+      topic
+        ? `Essay question: ${topic}`
+        : essayFiles.length
+          ? 'Essay question: read it from the attached brief.'
+          : 'Essay task: reply to the scenario described in the user’s own words below.',
       essayFiles.length
         ? `Attached to the brief: ${essayFiles.length} item(s). Read every word, label and figure in them, and treat what they say as material you may rely on.`
         : '',
       `Target length: about ${words} words.`,
-      tone ? `Required register: ${tone}.` : '',
+      asMe
+        ? 'Tone: "as me" (the default). Write as the user, in their voice — match how this user actually writes and speaks, using the evolved voice traits and voice samples below wherever they are given. Do not sound generic or machine-written.'
+        : `Required register: ${tone}.`,
       rubric ? `Rubric / what earns marks:\n${rubric}` : '',
-      understand
-        ? `What your user understands of this subject, in their own words. The draft stands on this - argue from it, keep its shape, and make it better rather than replacing it:\n${understand}`
-        : 'They have not written what they understand yet: rely on the course material and well-established knowledge, and cite nothing outside it.',
-      style
-        ? `How they have written in this course before. Match the register; never quote it:\n${style}`
+      reply
+        ? `In your own words — what the user learned and their reply to the question or scenario. This is the heart of the essay: build the argument from it, keep their viewpoint and shape, and develop it rather than replacing or contradicting it:\n${reply}`
+        : 'The user left their own reply blank: build the essay from the saved course material below and the brief, and write it in their voice.',
+      `Everything this course has saved and recorded, including lecture notes, study-mode audio transcripts and recordings, quizzes, answers, papers, readings and course documents. Use all of it as learning and evidence; do not ignore a section:\n${gathered.text}`,
+      briefMatter ? `Material read from the attached brief:\n${briefMatter}` : '',
+      traits.length
+        ? `Evolved behaviour and "as me" voice traits, learned from the user’s writings, answers, study-mode audio and recordings. Follow them when writing as the user:\n${traits.map((trait) => `- ${trait}`).join('\n')}`
+        : '',
+      style && asMe
+        ? `Voice samples from the user’s own writing and responses in this course. Match rhythm, vocabulary and register; never quote verbatim:\n${style}`
         : '',
       state.persona.course ? `Course context: ${state.persona.course}.` : '',
     ]
@@ -4024,14 +4154,17 @@ async function writeEssay() {
     const res = await agent('essay', {
       text: brief,
       images: essayFiles.map((f) => f.preview),
-      maxTokens: Math.min(3800, Math.round(words * 2.2)),
+      maxTokens: Math.min(3800, Math.max(1200, Math.round(words * 2.2))),
     });
     lastEssay = res.reply;
-    recordHistory('essays', { question: topic, answer: res.reply });
+    recordHistory('essays', { question: topic, answer: res.reply, reply });
     $('essayOutput').innerHTML = md(res.reply) + groundedNote(res);
     $('essayResult').hidden = false;
     $('essayResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    // The photos were read into this draft; the next essay must not inherit them.
+    // The reply and the photos belonged to this draft; the next essay starts with
+    // an empty box and only the course's own saved material behind it.
+    $('essayUnderstand').value = '';
+    updateUnderstandCount();
     clearEssayFiles();
   } catch (error) {
     toast(`Essay failed: ${error.message}`, 'error');
@@ -6454,14 +6587,18 @@ function bind() {
   };
 
   $('essayFiles').onchange = onEssayFiles;
-  $('btnGatherUnderstand').onclick = () => renderUnderstanding({ force: true });
-  $('essayUnderstand').addEventListener('input', () => {
-    understandEdited = true;
-    updateUnderstandCount();
-  });
-  // Opening the tab gathers the course into an empty field, so the base is
-  // there before the first word of the brief.
-  $('nav-essay').addEventListener('click', () => renderUnderstanding());
+  $('essayUnderstand').addEventListener('input', updateUnderstandCount);
+  if ($('btnClearUnderstand')) {
+    $('btnClearUnderstand').onclick = () => {
+      $('essayUnderstand').value = '';
+      updateUnderstandCount();
+      $('essayUnderstand').focus();
+    };
+  }
+  // The reply box starts clear every time: the course's saved material is added
+  // to the draft behind the scenes, never typed into the box for the user.
+  $('essayUnderstand').value = '';
+  updateUnderstandCount();
   $('btnClearEssayFiles').onclick = clearEssayFiles;
   $('btnEssay').onclick = writeEssay;
   $('btnEssayCopy').onclick = async () => {
