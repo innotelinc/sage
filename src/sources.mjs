@@ -14,7 +14,7 @@
  * read them here. A PDF that is a scan rather than text says so instead of
  * pretending it was read.
  */
-import { answerWithFallback } from './model-choice.mjs';
+import { answerWithFallback, BEST_TIMEOUT_MS } from './model-choice.mjs';
 
 const MAX_FILES = 6;
 const MAX_BYTES = 12 * 1024 * 1024;
@@ -289,7 +289,7 @@ async function ocrImage(buffer, mime, cfg) {
           },
         ],
       }),
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(BEST_TIMEOUT_MS),
     });
 
   // The same choice and fallback as a chat turn with a picture: only a model

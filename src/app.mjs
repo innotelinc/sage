@@ -26,6 +26,7 @@ import {
   rememberModel,
   rememberRefusal,
   transcribeCandidates,
+  FAST_TIMEOUT_MS,
 } from './model-choice.mjs';
 import { buildReader, findSections } from './reader.mjs';
 import { publicPlans } from './plans.mjs';
@@ -34,8 +35,6 @@ import { issueSyncKey, isIssuedSyncKey } from './sync-keys.mjs';
 
 const MAX_IMAGES = 6;
 const MAX_TEXT = 24000;
-const UPSTREAM_TIMEOUT_MS = 120000;
-
 // The estate's OmniRoute gateway. Keys entered in the app are issued here, so it
 // is also the default endpoint — one place to look when something is wrong.
 const DEFAULT_BASE_URL = 'https://gateway.innotel.us/v1';
@@ -316,13 +315,18 @@ async function handleChat(body, cfg) {
           { role: 'user', content: userContent },
         ],
       }),
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      signal: AbortSignal.timeout(tier === 'fast' ? FAST_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS),
     });
 
   let result;
   try {
     result = await answerWithFallback(cfg, { tier, wantsVision, pinned, ask });
   } catch (error) {
+    if (error instanceof Response) {
+      if (error.status === 401 || error.status === 403) {
+        return keyRejected(error.status, '');
+      }
+    }
     return json({ error: 'upstream_unreachable', message: `Could not reach ${cfg.baseUrl}: ${error.message}` }, 502);
   }
 
@@ -482,6 +486,11 @@ async function transcribeOnce(route, model, buffer, name, mime, language) {
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
+    if (error instanceof Response) {
+      if (error.status === 401 || error.status === 403) {
+        return { ok: false, retry: false, status: error.status, response: keyRejected(error.status, '') };
+      }
+    }
     return { ok: false, retry: true, status: 502, response: json({ error: 'upstream_unreachable', message: error.message }, 502) };
   }
 
@@ -506,7 +515,7 @@ async function transcribeOnce(route, model, buffer, name, mime, language) {
       };
     }
     if (upstream.status === 401 || upstream.status === 403) {
-      return { ok: false, retry: false, status: upstream.status, response: keyRejected(upstream.status, detail) };
+      return { ok: false, retry: false, status: upstream.status, response: keyRejected(upstream.status, '') };
     }
     // A 400 that is not a refusal is about the audio itself, and no other id will
     // read it. Any other status can still be this id being busy, so the next id

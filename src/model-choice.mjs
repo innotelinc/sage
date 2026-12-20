@@ -10,6 +10,12 @@
 /* ── automatic model choice ───────────────────────────────── */
 const NON_CHAT = /embed|whisper|tts|speech|audio|transcribe|rerank|moderation|guard|dall|sdxl|stable-diffusion|flux|image-gen/i;
 
+/** A model that answered nothing, or did not answer in time, is not first in
+ * line next turn either. A slow one that answers on the second attempt still
+ * gets picked first on the first attempt, so the same stall happens again.
+ */
+const MODEL_SILENT_MS = 5 * 60_000;
+
 function rankModel(id) {
   const name = String(id || '').toLowerCase();
   let score = 50;
@@ -154,6 +160,8 @@ function onePerProvider(models) {
 
 const modelCache = new Map();
 const MODEL_TTL_MS = 10 * 60_000;
+const FAST_TIMEOUT_MS = 30_000;
+const BEST_TIMEOUT_MS = 120_000;
 
 /** The model ids a credential may call, remembered for ten minutes. */
 async function modelsForKey(cfg, refresh = false) {
@@ -193,8 +201,12 @@ const MODEL_GONE_MS = 10 * 60_000;
 function goneModels(cfg) {
   const entry = modelCache.get(credentialKey(cfg)) || {};
   const gone = entry.gone || {};
+  const silent = entry.silent || {};
   const at = Date.now();
-  return new Set(Object.keys(gone).filter((id) => at - gone[id] < MODEL_GONE_MS));
+  return new Set([
+    ...Object.keys(gone).filter((id) => at - gone[id] < MODEL_GONE_MS),
+    ...Object.keys(silent).filter((id) => at - silent[id] < MODEL_SILENT_MS),
+  ]);
 }
 
 /** Forget a model the gateway does not serve, and the catalogue that listed it. */
@@ -208,6 +220,17 @@ function forgetModel(cfg, id) {
   if (entry.preferredVisionFast === id) next.preferredVisionFast = '';
   if (entry.preferredStt === id) next.preferredStt = '';
   modelCache.set(key, next);
+}
+
+/** Mark an id that answered nothing or did not answer in time. It keeps being
+ * tried on the current turn — the list was already short enough — but not on
+ * the next one.
+ */
+function rememberSilent(cfg, id) {
+  const key = credentialKey(cfg);
+  const entry = modelCache.get(key) || { models: [], at: Date.now() };
+  const silent = { ...(entry.silent || {}), [id]: Date.now() };
+  modelCache.set(key, { ...entry, silent });
 }
 
 /* ── refused, or bad key? ───────────────────────────────────── */
@@ -432,10 +455,19 @@ function forgetRefusal(cfg, model) {
  * that answers with text is remembered for its tier so the next turn starts
  * with it.
  *
+ * The call itself uses a shorter timeout on the fast tier so the running notes
+ * and the spoken phrasing do not wait two minutes on a stalled model.
+ *
  * Returns `{ ok: true, model, response, content, payload }`, or
  * `{ ok: false, keyRejected: { status } | null, tried, upstreamStatus, detail }`.
  */
 export async function answerWithFallback(cfg, { tier = 'best', wantsVision = false, pinned = '', ask }) {
+  const timeout = tier === 'fast' ? FAST_TIMEOUT_MS : BEST_TIMEOUT_MS;
+  const wrappedAsk = (candidate) =>
+    ask(candidate).then(
+      (response) => [response],
+      (error) => [null, error]
+    );
   let upstream = null;
   let fatal = null;
   let detail = '';
@@ -453,13 +485,31 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
       if (deadProviders.has(providerOf(candidate))) continue;
       tried.add(candidate);
       let response;
+      let error;
       try {
-        response = await ask(candidate);
-      } catch (error) {
+        [response, error] = await wrappedAsk(candidate);
+      } catch (err) {
+        // A timeout or a dropped socket is this id's problem, not the turn's:
+        // the next candidate is worth the call.
+        upstream = null;
+        detail = String((err && err.message) || err);
+        rememberSilent(cfg, candidate);
+        continue;
+      }
+      if (error) {
         // A timeout or a dropped socket is this id's problem, not the turn's:
         // the next candidate is worth the call.
         upstream = null;
         detail = String((error && error.message) || error);
+        if (error instanceof Response) {
+          if (error.status === 401 || error.status === 403) {
+            fatal = error;
+            return null;
+          }
+          rememberSilent(cfg, candidate);
+          continue;
+        }
+        rememberSilent(cfg, candidate);
         continue;
       }
       if (response.ok) {
@@ -474,6 +524,7 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
         }
         upstream = response;
         detail = 'The model returned nothing.';
+        rememberSilent(cfg, candidate);
         continue;
       }
       upstream = response;
@@ -488,6 +539,11 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
         }
         continue;
       }
+      // No text came back, or the call timed out: that is this id, not the
+      // turn, and the next one is worth the call. A slow model that answers on
+      // the second attempt only repeats the stall if it is first next turn.
+      rememberSilent(cfg, candidate);
+      continue;
       // A rejected key answers the same way from every id, so stop here.
       if (response.status === 401 || response.status === 403) {
         fatal = response;
@@ -512,6 +568,13 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
   // again, past the ten-minute cache, and try what has appeared since.
   if (!answer && !fatal) answer = await attempt(await candidates(true));
 
+  if (!answer && fatal) {
+    if (fatal instanceof Response) {
+      return { ok: false, keyRejected: { status: fatal.status }, tried: tried.size, upstreamStatus: fatal.status, detail: '' };
+    }
+    return { ok: false, keyRejected: { status: 502 }, tried: tried.size, upstreamStatus: 502, detail: String((fatal && fatal.message) || fatal) };
+  }
+
   if (answer) return answer;
   return {
     ok: false,
@@ -531,8 +594,11 @@ export {
   rememberModel,
   rememberRefusal,
   forgetRefusal,
+  rememberSilent,
   transcribeCandidates,
   pickBestModel,
   pickFastModel,
   pickVisionModel,
+  FAST_TIMEOUT_MS,
+  BEST_TIMEOUT_MS,
 };
