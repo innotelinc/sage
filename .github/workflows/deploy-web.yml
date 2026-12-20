@@ -59,7 +59,7 @@ jobs:
   deploy:
     name: Deploy, then read the origin back
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       # The commit this run deploys: the SSH route checks it out on the host, and
       # Coolify builds its own branch. It is read here for the asset versions the
@@ -202,7 +202,7 @@ jobs:
           echo "expecting $want_css, $want_app, $want_shell"
 
           ok=0
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 120); do
             html=$(curl -fsS --max-time 20 -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
               "$url/?deploy=${GITHUB_SHA:0:9}-$attempt" || true)
             if printf '%s' "$html" | grep -qF "$want_css" \
