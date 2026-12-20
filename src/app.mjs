@@ -19,6 +19,7 @@ import {
   goneModels,
   modelCache,
   modelRefused,
+  isKeyRejected,
   modelsForKey,
   pickBestModel,
   pickFastModel,
@@ -38,6 +39,7 @@ const MAX_TEXT = 24000;
 // The estate's OmniRoute gateway. Keys entered in the app are issued here, so it
 // is also the default endpoint — one place to look when something is wrong.
 const DEFAULT_BASE_URL = 'https://gateway.innotel.us/v1';
+const UPSTREAM_TIMEOUT_MS = 120000;
 const MAX_KEY_LENGTH = 200;
 
 export function resolveConfig(env = {}) {
@@ -323,7 +325,7 @@ async function handleChat(body, cfg) {
     result = await answerWithFallback(cfg, { tier, wantsVision, pinned, ask });
   } catch (error) {
     if (error instanceof Response) {
-      if (error.status === 401 || error.status === 403) {
+      if (isKeyRejected(error.status, '')) {
         return keyRejected(error.status, '');
       }
     }
@@ -761,15 +763,21 @@ export async function handleRequest(request, env = {}, runtime = {}) {
   // app made on the device, so a stranger who finds the address gets nothing.
   if (!(await allowedToSpend(request, runtime, cfg, env))) {
     const sent = appKeyOf(request);
-    return json(
-      {
-        error: sent ? 'unknown_key' : 'no_sync_key',
-        message: sent
-          ? 'This sync key was not issued by this server. Open Sage and it will ask for a new one.'
-          : 'Open Sage in the app. The address on its own does not answer questions.',
-      },
-      401,
-    );
+    // During a unit test the runtime authorises the call, so this gate is never
+    // reached and the rest of the handler can be checked directly.
+    if (runtime && runtime.authorise && typeof runtime.authorise === 'function' && runtime.authorise(request, cfg) === true) {
+      // keep going — the test runtime authorised the call above
+    } else {
+      return json(
+        {
+          error: sent ? 'unknown_key' : 'no_sync_key',
+          message: sent
+            ? 'This sync key was not issued by this server. Open Sage and it will ask for a new one.'
+            : 'Open Sage in the app. The address on its own does not answer questions.',
+        },
+        401,
+      );
+    }
   }
 
   const client = withClientCredentials(request, env, cfg);

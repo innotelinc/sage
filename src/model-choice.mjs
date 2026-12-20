@@ -285,6 +285,22 @@ function modelRefused(status, detail) {
   return REFUSED_TYPES.has(type);
 }
 
+/** Whether a response or thrown error looks like a rejected key rather than a
+ * model or provider problem. A rejected key should stop the turn, not fall back
+ * to the next id.
+ */
+function isKeyRejected(status, detail) {
+  if (status === 401 || status === 403) {
+    const { code, type } = gatewayError(detail);
+    // A 401/403 that names the model or its provider is a model problem, not a
+    // key problem.
+    if (code && REFUSED_CODES.has(code)) return false;
+    if (type && REFUSED_TYPES.has(type)) return false;
+    return true;
+  }
+  return false;
+}
+
 /* Codes about the provider behind the id, not the id itself: no credentials,
    the key's connection allowlist, or every account on it rate limited (429).
    One such answer means the other ids on that provider will answer the same
@@ -542,6 +558,10 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
       // No text came back, or the call timed out: that is this id, not the
       // turn, and the next one is worth the call. A slow model that answers on
       // the second attempt only repeats the stall if it is first next turn.
+      if (isKeyRejected(response.status, detail)) {
+        fatal = response;
+        return null;
+      }
       rememberSilent(cfg, candidate);
       continue;
       // A rejected key answers the same way from every id, so stop here.
@@ -591,6 +611,7 @@ export {
   modelsForKey,
   goneModels,
   modelRefused,
+  isKeyRejected,
   rememberModel,
   rememberRefusal,
   forgetRefusal,

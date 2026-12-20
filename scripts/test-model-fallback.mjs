@@ -55,6 +55,7 @@ const runtime = { authorise: () => true };
 let turn = 0;
 function ask({ model, key, mode = 'answer', images } = {}) {
   const headers = { 'content-type': 'application/json' };
+  if (key) headers['x-ai-key'] = key;
   if (model) headers['x-ai-model'] = model;
   return handleRequest(
     new Request('http://localhost/api/chat', {
