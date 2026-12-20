@@ -10,9 +10,30 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-const SSO_PORT = 4711;
-const APP_PORT = 8799;
 const SECRET = 'test-secret-0123456789';
+
+// Prefer the given port, but pick a free port when another server already holds it.
+async function pickPort(preferred) {
+  const probe = (port) =>
+    new Promise((resolve, reject) => {
+      const server = createServer();
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        const address = server.address();
+        const picked = typeof address === 'object' && address ? address.port : port;
+        server.close(() => resolve(picked));
+      });
+    });
+  try {
+    return await probe(preferred);
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+    return probe(0);
+  }
+}
+
+const SSO_PORT = await pickPort(4711);
+const APP_PORT = await pickPort(8799);
 const ISSUER = `http://127.0.0.1:${SSO_PORT}`;
 const ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 const ADMIN_EMAIL = 'operator@innotel.us';

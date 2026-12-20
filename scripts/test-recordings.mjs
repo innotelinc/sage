@@ -68,8 +68,9 @@ ok('a course with no recording plans nothing');
 
 // Two lectures are two takes, and the time they started is in the name: an offset
 // alone would give both files the same name and one would overwrite the other.
-const monday = Date.UTC(2026, 11, 8, 9, 15, 0);
-const tuesday = Date.UTC(2026, 11, 9, 14, 5, 0);
+// takeStamp uses local time, so the test builds these times in local time too.
+const monday = new Date(2026, 11, 8, 9, 15, 0).getTime();
+const tuesday = new Date(2026, 11, 9, 14, 5, 0).getTime();
 assert.equal(takeStamp(monday), '2026-12-08-0915', 'a take is stamped with its day and clock');
 const first = audioFileName(monday, 0, 'audio/webm;codecs=opus');
 const second = audioFileName(tuesday, 0, 'audio/webm;codecs=opus');
