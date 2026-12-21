@@ -6,7 +6,7 @@
  * The handler is exercised directly with a temporary data directory.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -152,11 +152,39 @@ same(res.status, 400, 'a workspace with no course is refused');
 res = await call('PUT', { baseRev: '', workspace: workspace() }, { 'x-sage-sync': SYNC, origin: 'https://evil.example' });
 same(res.status, 403, 'a write from another origin is refused');
 
+const headers = { 'x-sage-sync': SYNC };
+const baseRev = body.rev;
+for (const oversized of [
+  { ...workspace(), courses: Array(41).fill(workspace().courses[0]) },
+  { ...workspace(), timetable: Array(81).fill({}) },
+  workspace('学'.repeat(720000)),
+]) {
+  res = await call('PUT', { baseRev, workspace: oversized }, headers);
+  same(res.status, 413, 'oversized input is rejected without truncating the saved copy');
+}
+res = await call('DELETE', undefined, { ...headers, origin: 'https://other.example' });
+same(res.status, 403, 'a cross-site delete is refused');
+const saves = await Promise.all(['capacitor://localhost', 'https://app.sage.local'].map((origin) =>
+  call('PUT', { baseRev, workspace: workspace(origin) }, { ...headers, origin })
+));
+same(saves.filter((r) => r.status === 200).length, 1, 'one native save succeeds');
+same(saves.filter((r) => r.status === 409).length, 1, 'the concurrent writer gets a conflict');
+const winner = await saves.find((r) => r.ok).json();
+const conflict = await saves.find((r) => !r.ok).json();
+same(conflict.rev, winner.rev, 'the conflict names the winning revision');
+res = await call('PUT', { baseRev: winner.rev, workspace: workspace('NATIVE') }, { ...headers, origin: 'capacitor://localhost', cookie: 'session=1' });
+same(res.status, 403, 'a native origin write with cookies is refused');
+res = await call('PUT', { baseRev: winner.rev, workspace: workspace('NATIVE') }, { origin: 'capacitor://localhost' });
+same(res.status, 401, 'a native origin write without a sync key is refused');
+
 /* ── clearing one workspace leaves the other ──────────────────── */
 res = await call('DELETE', undefined, { 'x-sage-sync': SYNC });
 same(res.status, 200, 'a key can clear its workspace');
 body = await call('GET', undefined, { 'x-sage-sync': SYNC }).then((r) => r.json());
 same(body.workspace, null, 'and it reads as empty afterwards');
+res = await call('PUT', { baseRev: winner.rev, workspace: workspace() }, headers);
+same(res.status, 409, 'a late save cannot undo a deletion');
+same((await res.json()).workspace, null, 'the conflict reports the deletion');
 body = await call('GET', undefined, { 'x-sage-sync': OTHER }).then((r) => r.json());
 same(body.workspace.courses[0].persona.course, 'CHEM 101', 'while the other key keeps its own');
 
@@ -172,7 +200,14 @@ for (const key of [
   await call('DELETE', undefined, { 'x-sage-sync': key });
 }
 const files = await readdir(path.join(dir, 'workspaces')).catch(() => []);
-same(files.filter((name) => name.endsWith('.json')).length, 0, 'nothing is left on disk');
+same(files.length, 0, 'no workspace or temporary file remains');
+await call('PUT', { workspace: workspace() }, headers);
+const [file] = await readdir(path.join(dir, 'workspaces'));
+const broken = path.join(dir, 'workspaces', file);
+await writeFile(broken, '{bad');
+same((await call('GET', undefined, headers)).status, 500, 'corruption is not reported as an empty workspace');
+same((await call('PUT', { workspace: workspace() }, headers)).status, 500, 'a save cannot replace corrupt data');
+same(await readFile(broken, 'utf8'), '{bad', 'the original remains available for recovery');
 
 /* ── the routes that spend credits need the same key ──────────── */
 const chat = (headers = {}) =>

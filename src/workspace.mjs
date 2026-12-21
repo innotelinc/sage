@@ -74,28 +74,51 @@ async function openStore(env = {}) {
       try {
         const raw = await fs.readFile(path.join(dir, `${key}.json`), 'utf8');
         const doc = JSON.parse(raw);
-        return doc && typeof doc === 'object' && doc.workspace ? doc : null;
-      } catch {
-        return null;
+        if (!doc?.rev || !sanitise(doc.workspace)) throw new Error('Invalid workspace');
+        return doc;
+      } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
       }
     },
     async save(key, doc) {
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
       const target = path.join(dir, `${key}.json`);
-      const temporary = `${target}.${Date.now().toString(36)}.tmp`;
-      await fs.writeFile(temporary, JSON.stringify(doc), { mode: 0o600 });
-      await fs.rename(temporary, target);
-      return target;
+      const temporary = `${target}.${doc.rev}.tmp`;
+      try {
+        await fs.writeFile(temporary, JSON.stringify(doc), { mode: 0o600, flag: 'wx' });
+        await fs.rename(temporary, target);
+      } finally {
+        await fs.unlink(temporary).catch(() => {});
+      }
     },
     async drop(key) {
       try {
         await fs.unlink(path.join(dir, `${key}.json`));
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
       }
     },
   };
+}
+
+// A rename makes a file atomic, not the read/check/write that precedes it.
+// Serialise changes per workspace in this server, never across all users.
+// This lock is in-process: run one server process per SAGE_DATA_DIR.
+const writers = new Map();
+async function changeWorkspace(key, change) {
+  const previous = writers.get(key) || Promise.resolve();
+  const next = previous.then(change).catch(() => json({
+    error: 'write_failed', message: 'Could not update the workspace. Check server storage and retry.',
+  }, 500));
+  writers.set(key, next);
+  try {
+    return await next;
+  } finally {
+    if (writers.get(key) === next) writers.delete(key);
+  }
 }
 
 function newRev() {
@@ -108,11 +131,12 @@ function newRev() {
 function sanitise(workspace) {
   if (!workspace || typeof workspace !== 'object') return null;
   if (!Array.isArray(workspace.courses) || !workspace.courses.length) return null;
+  if (workspace.courses.some((course) => !course || typeof course !== 'object' || Array.isArray(course))) return null;
   if (!Array.isArray(workspace.timetable)) return null;
   return {
     activeId: String(workspace.activeId || ''),
-    courses: workspace.courses.slice(0, 40),
-    timetable: workspace.timetable.slice(0, 80),
+    courses: workspace.courses,
+    timetable: workspace.timetable,
     savedAt: String(workspace.savedAt || ''),
   };
 }
@@ -132,30 +156,37 @@ export async function handleWorkspace(request, url, env = {}) {
   }
 
   if (request.method === 'GET') {
-    const doc = await store.load(identity.key);
+    let doc;
+    try {
+      doc = await store.load(identity.key);
+    } catch {
+      return json({ error: 'read_failed', message: 'Could not read the saved workspace. No changes made.' }, 500);
+    }
     if (!doc) return json({ rev: '', savedAt: '', storedBy: identity.label, workspace: null });
     return json({ rev: doc.rev, savedAt: doc.savedAt, storedBy: doc.by || identity.label, workspace: doc.workspace });
   }
 
-  if (request.method === 'DELETE') {
-    await store.drop(identity.key);
-    return json({ deleted: true });
-  }
-
-  if (request.method !== 'PUT') return json({ error: 'method_not_allowed' }, 405);
+  if (!['PUT', 'DELETE'].includes(request.method)) return json({ error: 'method_not_allowed' }, 405);
 
   // A write must come from this page, however the proxy reports the address.
   if (!writeIsSameOrigin(request, url, env)) {
     return json({ error: 'bad_origin', message: 'That write came from another origin.' }, 403);
   }
 
-  const raw = await request.text();
-  if (raw.length > MAX_BYTES) {
+  if (request.method === 'DELETE') {
+    return changeWorkspace(identity.key, async () => {
+      await store.drop(identity.key);
+      return json({ deleted: true });
+    });
+  }
+
+  const raw = await request.arrayBuffer();
+  if (raw.byteLength > MAX_BYTES) {
     return json({ error: 'too_large', message: 'That workspace is over the 2 MB the server keeps.' }, 413);
   }
   let body;
   try {
-    body = JSON.parse(raw);
+    body = JSON.parse(new TextDecoder().decode(raw));
   } catch {
     return json({ error: 'bad_json', message: 'Body must be JSON.' }, 400);
   }
@@ -164,22 +195,19 @@ export async function handleWorkspace(request, url, env = {}) {
     return json({ error: 'bad_workspace', message: 'A workspace needs at least one course.' }, 400);
   }
 
-  const current = await store.load(identity.key);
-  const baseRev = String((body && body.baseRev) || '');
-  if (current && baseRev !== current.rev) {
-    // Someone else saved since this client last read. Hand back the newer copy
-    // so the client can decide between adopting it and saving over it.
-    return json(
-      { error: 'conflict', rev: current.rev, savedAt: current.savedAt, workspace: current.workspace },
-      409,
-    );
+  if (workspace.courses.length > 40 || workspace.timetable.length > 80) {
+    return json({ error: 'too_many_items', message: 'Sync supports up to 40 courses and 80 timetable entries. Nothing was trimmed.' }, 413);
   }
 
-  const doc = { rev: newRev(), savedAt: new Date().toISOString(), by: identity.label, workspace };
-  try {
+  return changeWorkspace(identity.key, async () => {
+    const current = await store.load(identity.key);
+    if (String(body.baseRev || '') !== (current?.rev || '')) {
+      return json({
+        error: 'conflict', rev: current?.rev || '', savedAt: current?.savedAt || '', workspace: current?.workspace || null,
+      }, 409);
+    }
+    const doc = { rev: newRev(), savedAt: new Date().toISOString(), by: identity.label, workspace };
     await store.save(identity.key, doc);
-  } catch (error) {
-    return json({ error: 'write_failed', message: error.message }, 500);
-  }
-  return json({ rev: doc.rev, savedAt: doc.savedAt, storedBy: doc.by });
+    return json({ rev: doc.rev, savedAt: doc.savedAt, storedBy: doc.by });
+  });
 }

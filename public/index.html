@@ -36,7 +36,7 @@
     <title>Sage · course agent</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/styles.css?v=4.9.12" />
+    <link rel="stylesheet" href="/styles.css?v=4.10.0" />
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -135,17 +135,23 @@
         <header class="topbar">
           <button type="button" class="icon-btn menu-btn" id="btnSidebar" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button>
           <div class="crumbs">
-            <span class="crumb-root">Sage</span>
-            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span class="crumb-root" id="activeCourseName">Untitled course</span>
             <span class="crumb-here" id="crumbHere">Live</span>
           </div>
           <div class="topbar-actions">
             <span class="live-pill" id="capturePill" hidden><span class="live-pulse" aria-hidden="true"></span>capturing</span>
+            <button type="button" class="sync-badge" id="syncBadge" aria-describedby="syncStatus">Checking…</button>
             <button type="button" class="btn ghost small" id="btnQuickStudy">Study mode</button>
           </div>
         </header>
 
         <main id="main">
+          <div class="save-notice" id="saveNotice" hidden>
+            <p id="saveMessage" role="alert"></p>
+            <button type="button" class="btn small" id="backupCourses">Back up all courses</button>
+            <button type="button" class="btn small" id="keepLocal" hidden>Keep this device’s copy</button>
+            <button type="button" class="btn small" id="keepRemote" hidden>Use server copy</button>
+          </div>
           <!-- ── LIVE ─────────────────────────────────────────────── -->
           <section class="panel active" id="tab-live" role="tabpanel" aria-labelledby="nav-live" tabindex="-1">
             <div class="page-head">
@@ -154,12 +160,8 @@
             </div>
 
             <div class="setup hidden" id="setupCard">
-              <h3>Connect a brain</h3>
-              <p>
-                Open <strong>Settings → Gateway</strong> and paste an OmniRoute key from
-                <code>gateway.innotel.us</code>. Only keys the gateway accepts will be stored.
-                You do not need to: sessions are included in this build, so there is nothing to buy.
-              </p>
+              <h3>Connect to a model</h3>
+              <p>Enter a session code below or add a key from <code>gateway.innotel.us</code> in <strong>Settings → Gateway</strong>.</p>
               <div class="dialog-actions">
                 <input id="setupCode" type="text" autocomplete="off" spellcheck="false"
                        placeholder="Session code (sage1.…)" aria-label="Session code" />
@@ -177,8 +179,7 @@
             <div class="setup hidden" id="nameCourse">
               <h3>What are you studying?</h3>
               <p>
-                Name the course and the notes, memory and answers are kept under it. More courses can be added
-                later from the header.
+                Give your notes and answers a course name. Add or switch courses in the navigation menu.
               </p>
               <div class="dialog-actions">
                 <input id="nameCourseInput" type="text" maxlength="80" placeholder="e.g. BIO 101 — Cells"
@@ -575,11 +576,9 @@
                 <h2 class="card-title">Across devices</h2>
                 <button class="btn ghost small" id="btnSyncNow">Sync now</button>
               </div>
-              <p class="mini muted" id="syncStatus">Checking the server…</p>
+              <p class="mini muted" id="syncStatus" role="status">Checking the server…</p>
               <p class="mini muted">
-                One copy on the server, keyed to you: sign in to the panel and it follows the session, or set the access
-                code in Settings and it follows the code. That is how a course opened on the phone reaches the browser
-                without exporting a study pack. With neither, the workspace stays on this device.
+                Open your private sync link from Settings on another device to share your courses. If both copies change, Sage asks which one to keep.
               </p>
             </div>
 
@@ -919,8 +918,8 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
     <video id="srcVideo" playsinline muted hidden></video>
-    <script type="module" src="/app.js?v=6.0.5"></script>
-    <script type="module" src="/shell.js?v=5.1.2"></script>
-    <script type="module" src="/profile.js?v=3.3.0"></script>
+    <script type="module" src="/app.js?v=6.1.0"></script>
+    <script type="module" src="/shell.js?v=5.2.0"></script>
+    <script type="module" src="/profile.js?v=3.3.1"></script>
   </body>
 </html>

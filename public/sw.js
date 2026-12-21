@@ -6,10 +6,15 @@
  * stopped months earlier. A document now always goes to the network, and the cache is
  * only a fallback for the app itself while the copy in it is young.
  */
-const CACHE = 'sage-shell-v65';
+const CACHE = 'sage-shell-v66';
 // audio-chunk.js is listed because app.js imports it: a shell without it opens to a
 // page whose recorder never starts.
-const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/audio-chunk.js', '/shell.js', '/profile.js', '/icon.svg', '/manifest.webmanifest', '/search.js', '/understand.js', '/review.js', '/handoff.js', '/library.js', '/a11y.js', '/analysis.js', '/zip.js', '/bundle.js', '/recordings.js'];
+const SHELL = [
+  '/', '/index.html', '/styles.css?v=4.10.0', '/app.js?v=6.1.0', '/shell.js?v=5.2.0', '/profile.js?v=3.3.1',
+  '/icon.svg', '/manifest.webmanifest', '/pending.js', '/pending-images.js', '/audio-chunk.js',
+  '/search.js', '/understand.js', '/review.js', '/handoff.js', '/library.js', '/a11y.js',
+  '/analysis.js', '/zip.js', '/bundle.js', '/recordings.js',
+];
 
 /** A copy older than this is not served: an app shell from last month is a bug report. */
 const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
@@ -25,7 +30,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith('sage-shell-') && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -38,7 +43,7 @@ function isDocument(request, url) {
 
 /** The cached copy of `request`, or null when there is none or it is too old to trust. */
 async function freshCopy(request) {
-  const hit = await caches.match(request);
+  const hit = await caches.match(request, { cacheName: CACHE });
   if (!hit) return null;
   const dated = Date.parse(hit.headers.get('date') || '');
   if (Number.isFinite(dated) && Date.now() - dated > MAX_AGE) {
@@ -72,8 +77,13 @@ async function networkFirst(request, url) {
     const response = await fetch(request, { signal: controller.signal });
     // The shell is kept so the app still opens with no connection. A page is not: it is
     // read once, from the origin, and never served back from here.
+    if (response.status >= 500) {
+      const hit = await freshCopy(APP.has(url.pathname) ? '/index.html' : request);
+      if (hit) return hit;
+    }
     if (response.ok && !isDocument(request, url)) {
-      caches.open(CACHE).then((cache) => cache.put(request, response.clone())).catch(() => {});
+      const copy = response.clone();
+      caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
     }
     return response;
   } catch (error) {
@@ -95,5 +105,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
   if (url.origin !== self.location.origin) return;
+  if (!isDocument(event.request, url) && !SHELL.includes(url.pathname + url.search)) return;
   event.respondWith(networkFirst(event.request, url));
 });

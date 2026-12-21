@@ -114,8 +114,7 @@ function openProfile() {
 
 function save() {
   const bridge = window.sageProfile;
-  if (typeof bridge?.save === 'function') bridge.save();
-  else $('btnSaveSettings')?.click(); // the same path Settings uses
+  if (typeof bridge?.save !== 'function' || bridge.save() === false) return;
   $('profileDialog')?.close();
   const toast = $('toast');
   if (toast) {

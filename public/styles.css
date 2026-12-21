@@ -398,11 +398,44 @@ a:hover { text-decoration: underline; }
   border-bottom: 1px solid var(--line);
 }
 .menu-btn { display: none; }
-.crumbs { display: flex; align-items: center; gap: var(--s2); font-size: 13px; min-width: 0; }
-.crumb-root { color: var(--muted); }
-.crumb-sep { color: var(--faint); }
+.crumbs { display: grid; min-width: 0; font-size: 14px; line-height: 1.35; }
+.crumbs span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.crumb-root { color: var(--text-2); font-size: 12px; }
 .crumb-here { color: var(--text); font-weight: 600; }
-.topbar-actions { display: flex; align-items: center; gap: var(--s3); margin-left: auto; }
+.topbar-actions { display: flex; align-items: center; gap: var(--s3); margin-left: auto; flex: none; }
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0 var(--s3);
+  min-height: 40px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-full);
+  cursor: pointer;
+}
+.sync-badge::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+.sync-badge:disabled { cursor: progress; }
+.sync-badge:not(:disabled):hover { border-color: var(--brand); }
+.sync-badge[data-state='saved'] { background: var(--live-soft); }
+.sync-badge[data-state='saved']::before { background: var(--live-bright); }
+.sync-badge[data-state='warning']::before { background: var(--warn); }
+.save-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding: var(--s4);
+  margin-bottom: var(--s5);
+  border-inline-start: 4px solid var(--warn);
+  border-radius: var(--s2);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+}
+.save-notice p { flex-basis: 100%; margin: 0 0 var(--s1); }
+.save-notice .btn, .net-banner .link-btn { min-height: 44px; }
 
 .live-pill {
   display: inline-flex;
@@ -1205,6 +1238,13 @@ body.sage-kb dialog {
 }
 
 @media (max-width: 560px) {
+  .topbar, .topbar-actions { gap: var(--s2); }
+  .topbar { padding-inline: var(--s2); }
+  .topbar #btnQuickStudy { display: none; }
+  .topbar .menu-btn { flex: none; min-width: 44px; min-height: 44px; }
+  .sync-badge { min-height: 44px; padding-inline: var(--s2); font-size: 12px; }
+  .save-notice .btn { width: 100%; white-space: normal; }
+  .topbar .live-pill { padding-inline: var(--s1); gap: var(--s1); font-size: 10px; }
   .grid2 { grid-template-columns: 1fr; }
   .grid2 .span2 { grid-column: auto; }
   .actions .btn { flex: 1 1 auto; }

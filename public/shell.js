@@ -357,33 +357,6 @@ function notify(message) {
   }, 2200);
 }
 
-function showNet(show, text) {
-  const banner = $('netBanner');
-  if (!banner) return;
-  if (text) {
-    const label = $('netText');
-    if (label) label.textContent = text;
-  }
-  banner.hidden = !show;
-}
-
-async function probe() {
-  try {
-    // A bundled build has no server on its own origin, so the probe asks the
-    // deployed host as well: without this the banner showed on every launch of
-    // the app, saying the server was unreachable while it was answering.
-    const res = await fetch((window.__SAGE_API__ || '') + '/api/health', { cache: 'no-store' });
-    showNet(!res.ok, res.ok ? '' : 'The Sage server answered oddly. Retry in a moment.');
-    return res.ok;
-  } catch {
-    showNet(true, 'Cannot reach the Sage server. Retrying when the network returns.');
-    return false;
-  }
-}
-
-window.addEventListener('offline', () => showNet(true, 'This device is offline. Sage keeps what it has until the network returns.'));
-window.addEventListener('online', () => probe());
-
 /* ── capture pill: mirror app.js's own state ───────────────────── */
 function syncCapturePill() {
   const pill = $('capturePill');
@@ -412,7 +385,6 @@ function bindShell() {
   );
   $('btnSidebarClose')?.addEventListener('click', () => setDrawer(false));
   $('scrim')?.addEventListener('click', () => setDrawer(false));
-  $('netRetry')?.addEventListener('click', () => probe());
   $('btnQuickStudy')?.addEventListener('click', () => $('btnStudy')?.click());
 
   // Arrow keys walk the rail, which is what a tablist is expected to do. Focus moves

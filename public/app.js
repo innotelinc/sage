@@ -164,9 +164,9 @@ const defaultState = () => ({
   courses: [],
   timetable: [],
   activeId: '',
-  // The moment of the last save here, so a copy from the server can be judged
-  // newer or older without a second table of revisions.
+  // A missing syncBase identifies an older save with no known server revision.
   savedAt: '',
+  syncPending: false,
   // Reader edits live beside the capture, keyed by block id, so a rebuild keeps
   // them and removing one restores what was captured.
   readerEdits: [],
@@ -264,6 +264,10 @@ function loadState() {
       return;
     }
     const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved) ||
+        (saved.courses?.length ? !validCourses(saved.courses) : !validCourse(saved))) {
+      throw new Error('Unreadable workspace');
+    }
     const base = defaultState();
     state = {
       ...base,
@@ -294,29 +298,51 @@ function loadState() {
     hydrateActive();
   } catch {
     state = defaultState();
+    state.courses = [defaultCourse()];
+    state.activeId = state.courses[0].id;
+    hydrateActive();
+    sync.readFailed = sync.storageFailed = true;
   }
 }
 
 let saveTimer = null;
-function persist() {
+function saveLocal() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      state.session.transcript = state.session.transcript.slice(-300);
-      state.session.notes = state.session.notes.slice(-120);
-      state.memory = state.memory.slice(-400);
-      state.pending = queued(state.pending).slice(-12);
-      trimHistory();
-      stashActive();
-      state.savedAt = new Date().toISOString();
-      localStorage.setItem(LS_KEY, JSON.stringify(state));
-      queueWorkspacePush();
-      queueLivePush();
-    } catch {
-      /* storage full — keep running */
-    }
-  }, 250);
+  saveTimer = null;
+  try {
+    state.session.transcript = state.session.transcript.slice(-300);
+    state.session.notes = state.session.notes.slice(-120);
+    state.memory = state.memory.slice(-400);
+    state.pending = queued(state.pending).slice(-12);
+    trimHistory();
+    stashActive();
+    if (sync.readFailed) throw new Error('Unreadable workspace');
+    localStorage.setItem(LS_KEY, JSON.stringify(state));
+    sync.storageFailed = false;
+  } catch {
+    sync.storageFailed = true;
+  }
+  renderSyncUi();
 }
+
+function persist({ localOnly = false } = {}) {
+  if (!localOnly) {
+    sync.edit++;
+    state.syncPending = true;
+    state.savedAt = new Date().toISOString();
+    renderSyncUi();
+    queueWorkspacePush();
+    queueLivePush();
+  }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveLocal, 250);
+}
+
+// A mobile app can be suspended before the debounce timer runs.
+window.addEventListener('pagehide', () => { if (saveTimer) saveLocal(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && saveTimer) saveLocal();
+});
 
 /* ── across devices ────────────────────────────────────────── */
 // The workspace lives on the server under a key the app makes for you. One copy
@@ -324,7 +350,36 @@ function persist() {
 // There is no access code, no sign-in and nothing an operator has to set.
 const SYNC_DEBOUNCE_MS = 3500;
 const SYNC_LINK_HOST = 'https://sage.innotel.tech';
-const sync = { state: 'idle', rev: '', at: '', storedBy: '', message: '', timer: null, dirty: false };
+const sync = { state: 'idle', at: '', message: '', timer: null, edit: 0, keyVersion: 0, running: null, next: null, conflict: null, readFailed: false, storageFailed: false };
+
+async function fetchJson(path, init = {}, timeout = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    let response;
+    try {
+      response = await fetch(apiUrl(path), { cache: 'no-store', ...init, signal: controller.signal });
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      throw new Error('Cannot reach Sage. Check your connection and retry.');
+    }
+    let data;
+    try {
+      data = await response.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      throw new Error('Invalid server response.');
+    }
+    if (!data || typeof data !== 'object') throw new Error('Invalid server response.');
+    if (!response.ok && response.status !== 409) throw new Error(data.message || `HTTP ${response.status}`);
+    return { response, data };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('The server took too long. Retry when connected.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The shape the server issues and this device stores: 43 url-safe characters. */
 function validSyncKey(value) {
@@ -341,19 +396,20 @@ async function syncKeyReady() {
   if (!syncKeyRequest) {
     syncKeyRequest = (async () => {
       try {
-        const res = await fetch(apiUrl('/api/sync/register'), { method: 'POST' });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && validSyncKey(data.key)) {
-          state.settings.syncKey = String(data.key);
-          persist();
+        const { response, data } = await fetchJson('/api/sync/register', { method: 'POST' });
+        if (validSyncKey(state.settings.syncKey)) return state.settings.syncKey;
+        if (response.ok && validSyncKey(data.key)) {
+          state.settings.syncKey = String(data.key).trim();
+          state.syncBase = '';
+          saveLocal();
+          if ($('syncLink')) $('syncLink').value = syncLink();
           return state.settings.syncKey;
         }
       } catch {
         /* offline: the next call asks again */
       }
-      syncKeyRequest = null;
       return '';
-    })();
+    })().finally(() => { syncKeyRequest = null; });
   }
   return syncKeyRequest;
 }
@@ -399,7 +455,8 @@ async function sageFetch(url, init = {}) {
 /** The link another device or the web copy opens to read the same courses. A
     phone shell has no shareable address of its own, so the web host is used. */
 function syncLink() {
-  return `${SYNC_LINK_HOST}/#sync=${ensureSyncKey()}`;
+  const key = ensureSyncKey();
+  return key ? `${SYNC_LINK_HOST}/#sync=${key}` : '';
 }
 
 /** A key typed by hand, or the whole link pasted out of a message. */
@@ -412,14 +469,19 @@ function keyFromInput(value) {
 
 function adoptSyncKey(key) {
   if (!validSyncKey(key)) return false;
+  key = key.trim();
   if (state.settings.syncKey === key) return true;
+  clearTimeout(handoff.pushTimer);
+  stashActive();
   state.settings.syncKey = key;
-  persist();
-  // A different key is a different workspace, so the revision of the old one
-  // must not be presented to the server as this device's own.
-  sync.rev = '';
+  state.syncBase = '';
+  sync.keyVersion++;
   sync.at = '';
-  sync.dirty = false;
+  sync.state = 'idle';
+  sync.conflict = null;
+  state.syncPending = !isPristine();
+  if ($('syncLink')) $('syncLink').value = syncLink();
+  saveLocal();
   return true;
 }
 
@@ -449,14 +511,28 @@ function syncAge(iso) {
 }
 
 function renderSyncUi() {
-  const label = $('syncStatus');
-  if (!label) return;
-  if (sync.state === 'syncing') label.textContent = 'Saving to your other devices…';
-  else if (sync.state === 'synced') label.textContent = `In step with your other devices · saved ${syncAge(sync.at)}.`;
-  else if (sync.state === 'pulled') label.textContent = `Picked up newer work from another device · saved ${syncAge(sync.at)}.`;
-  else if (sync.state === 'local') label.textContent = 'On this device only — open your sync link on another device, or paste theirs in Settings, to bring the courses across.';
-  else if (sync.state === 'error') label.textContent = sync.message || 'Could not reach the server; the workspace is safe on this device.';
-  else label.textContent = 'Checking your other devices…';
+  const busy = sync.state === 'syncing';
+  const issue = sync.storageFailed || sync.conflict || sync.state === 'error';
+  const status = sync.storageFailed ? 'Not saved here' : sync.conflict ? 'Review copies' :
+    sync.state === 'error' ? 'Retry sync' : busy ? 'Syncing…' : state.syncPending ? 'Waiting to sync' :
+    sync.at ? 'Synced' : 'Checking…';
+  const storageWarning = sync.readFailed ? 'Could not read your saved data. The original was left intact. Back up new work before closing Sage.' :
+    sync.storageFailed ? 'Could not save on this device. Back up your courses before closing Sage.' : '';
+  const conflictWarning = !sync.conflict ? '' : sync.conflict.workspace
+    ? 'The two copies differ. Back up your courses before choosing which copy to keep.'
+    : 'The server copy was deleted. Keep this device’s copy to save it to the server again.';
+  const detail = [storageWarning, conflictWarning].filter(Boolean).join(' ') || (
+    sync.state === 'error' ? sync.message : busy ? 'Checking your other devices…' :
+    state.syncPending ? 'Changes are waiting to sync.' : sync.at ? `Saved to the server ${syncAge(sync.at)}.` : 'Checking the server…');
+  $('syncStatus').textContent = detail;
+  $('syncBadge').textContent = status;
+  $('syncBadge').title = detail;
+  $('syncBadge').dataset.state = issue ? 'warning' : status === 'Synced' ? 'saved' : 'pending';
+  $('syncBadge').disabled = $('btnSyncNow').disabled = busy;
+  $('saveNotice').hidden = !issue;
+  $('saveMessage').textContent = detail;
+  $('keepLocal').hidden = !sync.conflict;
+  $('keepRemote').hidden = !sync.conflict?.workspace;
 }
 
 function workspaceSnapshot() {
@@ -479,14 +555,13 @@ function adoptWorkspace(workspace, savedAt) {
   state.activeId = state.courses.some((course) => course.id === workspace.activeId) ? workspace.activeId : state.courses[0].id;
   state.savedAt = savedAt || workspace.savedAt || new Date().toISOString();
   hydrateActive();
-  try {
-    stashActive();
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
-  } catch {
-    /* storage full — the adopted copy lives in memory at least */
-  }
+  forgetAudioCache();
+  $('agentName').textContent = state.persona.name;
+  state.syncPending = false;
+  saveLocal();
   renderCourseUi();
   renderMemory();
+  renderSavedEssays();
   hydrateFeeds();
   updateStatus();
   renderPackStatus();
@@ -495,45 +570,61 @@ function adoptWorkspace(workspace, savedAt) {
   return true;
 }
 
-async function pushWorkspace(announce = false, depth = 0) {
-  const snapshot = workspaceSnapshot();
-  const headers = { 'content-type': 'application/json' };
-  headers['x-sage-sync'] = await syncKeyReady();
-  const res = await sageFetch(apiUrl('/api/workspace'), {
+function validCourse(course) {
+  const persona = course?.persona;
+  if (!persona || typeof persona !== 'object' || Array.isArray(persona)) return false;
+  return [persona.traits, course.memory, course.evolution, course.foundation, course.readerEdits,
+    course.session?.notes, course.session?.transcript].every((list) => list === undefined || Array.isArray(list));
+}
+
+function validCourses(courses) {
+  return Array.isArray(courses) && courses.length > 0 && courses.every((course) =>
+    typeof course?.id === 'string' && course.id && validCourse(course)) &&
+    new Set(courses.map((course) => course.id)).size === courses.length;
+}
+
+function validRevision(data) {
+  return typeof data.rev === 'string' && data.rev.length > 0 &&
+    typeof data.savedAt === 'string' && Number.isFinite(Date.parse(data.savedAt));
+}
+
+function validWorkspaceReply(data) {
+  if (!data || typeof data !== 'object' || typeof data.rev !== 'string') return false;
+  if (data.rev === '') return data.workspace === null;
+  return validRevision(data) && validCourses(data.workspace?.courses) && Array.isArray(data.workspace.timetable);
+}
+
+async function pushWorkspace(key, announce) {
+  const { edit, keyVersion } = sync;
+  const { response, data } = await fetchJson('/api/workspace', {
     method: 'PUT',
-    headers,
-    body: JSON.stringify({ baseRev: sync.rev, workspace: snapshot }),
+    headers: { 'content-type': 'application/json', 'x-sage-sync': key },
+    body: JSON.stringify({ baseRev: state.syncBase || '', workspace: workspaceSnapshot() }),
   });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 409 && data.workspace && depth < 2) {
-    // Another device saved first. Its copy wins only when it is genuinely newer;
-    // otherwise this device holds the newest work and goes again on top of it.
-    if (String(data.savedAt || '') > String(state.savedAt || '')) {
-      adoptWorkspace(data.workspace, data.savedAt);
-      sync.rev = data.rev || '';
-      sync.at = data.savedAt || '';
-      sync.state = 'pulled';
-      renderSyncUi();
-      if (announce) toast('Kept the newer copy from the server.');
-      return;
-    }
-    sync.rev = data.rev || '';
-    return pushWorkspace(announce, depth + 1);
+  if (keyVersion !== sync.keyVersion) return;
+  if (response.status === 409 && validWorkspaceReply(data)) {
+    sync.conflict = data;
+    sync.state = 'conflict';
+    return;
   }
-  if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
-  state.savedAt = snapshot.savedAt;
-  try {
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
-  } catch {
-    /* keep running */
-  }
-  sync.rev = data.rev || '';
-  sync.at = data.savedAt || '';
-  sync.storedBy = data.storedBy || sync.storedBy;
-  sync.dirty = false;
+  if (!response.ok || !validRevision(data)) throw new Error('Save not confirmed. Retry sync.');
+  state.syncBase = data.rev;
+  sync.at = data.savedAt;
+  // Only acknowledge the edits that were actually sent.
+  state.syncPending = edit !== sync.edit;
   sync.state = 'synced';
-  renderSyncUi();
-  if (announce) toast('Workspace saved to the server.');
+  saveLocal();
+  if (announce && !state.syncPending) toast('Workspace saved to the server.');
+}
+
+function hasCourseContent(course) {
+  if (course.memory.length || course.evolution.length || course.foundation.length || course.readerEdits.length) return true;
+  const history = course.history || {};
+  for (const key of HISTORY_KEYS) {
+    if ((history[key] || []).length) return true;
+  }
+  const session = course.session || {};
+  return Boolean((session.notes || []).length || (session.transcript || []).length);
 }
 
 // A device with nothing of its own has nothing to protect, so it takes the copy
@@ -543,63 +634,102 @@ async function pushWorkspace(announce = false, depth = 0) {
 function isPristine() {
   if (state.courses.length !== 1 || state.timetable.length) return false;
   const [course] = state.courses;
-  if (course.persona.course || (course.persona.traits || []).length) return false;
-  if (course.memory.length || course.evolution.length) return false;
-  const history = course.history || {};
-  for (const key of ['answers', 'quizzes', 'essays', 'sources']) {
-    if ((history[key] || []).length) return false;
-  }
-  const session = course.session || {};
-  return !(session.notes || []).length && !(session.transcript || []).length;
+  const { name, tone, depth, humour, risk, traits } = course.persona;
+  if (course.persona.course || traits.length || name !== 'Sage' || tone !== 'warm' ||
+      depth !== 'balanced' || humour !== 3 || risk !== 2) return false;
+  return !hasCourseContent(course);
 }
 
-async function syncWorkspace({ announce = false, preferRemote = false } = {}) {
-  clearTimeout(sync.timer);
-  sync.timer = null;
-  ensureSyncKey();
+// The name prompt is about the course, not the device: changing voice settings
+// on an unnamed first course must not make the prompt disappear.
+function isUnnamedCourse() {
+  if (state.courses.length !== 1 || state.timetable.length) return false;
+  const [course] = state.courses;
+  return !String(course.persona.course || '').trim() &&
+    !(course.persona.traits || []).length && !hasCourseContent(course);
+}
+
+async function syncOnce({ announce = false }) {
   sync.state = 'syncing';
   renderSyncUi();
+  const { keyVersion } = sync;
   try {
-    // Quiet: a device that has just joined with a link asks once and adopts the
-    // copy it finds, and that is not news worth a toast.
-    const remote = await api('/api/workspace', { method: 'GET', noKey: true, quiet: true });
-    sync.rev = remote.rev || '';
-    sync.storedBy = remote.storedBy || '';
-    const serverNewer = remote.workspace && String(remote.savedAt || '') > String(state.savedAt || '');
-    // A device that has just joined with a link is asking for the courses that
-    // link holds, so its copy wins even when this device saved more recently.
-    if (remote.workspace && (preferRemote || serverNewer || isPristine())) {
+    const key = await syncKeyReady();
+    if (keyVersion !== sync.keyVersion) return;
+    if (!key) throw new Error('Could not connect this device. Retry sync.');
+    const { response, data: remote } = await fetchJson('/api/workspace', { headers: { 'x-sage-sync': key } });
+    if (keyVersion !== sync.keyVersion) return;
+    if (!response.ok || !validWorkspaceReply(remote)) throw new Error('Could not verify the server copy. Retry sync.');
+    const changed = remote.rev !== (state.syncBase || '');
+    // A clock cannot tell us which copy to keep on upgrade. An identical
+    // snapshot also covers a successful PUT whose reply never reached us.
+    const protectLocal = state.syncPending || (state.syncBase === undefined && !isPristine());
+    if (changed && (protectLocal || !remote.workspace)) {
+      stashActive();
+      const other = remote.workspace;
+      if (!other || other.activeId !== state.activeId ||
+          JSON.stringify(other.courses) !== JSON.stringify(state.courses) ||
+          JSON.stringify(other.timetable) !== JSON.stringify(state.timetable)) {
+        sync.conflict = remote;
+        sync.state = 'conflict';
+        return;
+      }
+      state.syncBase = remote.rev;
+      state.syncPending = false;
+      saveLocal();
+    } else if (changed) {
+      state.syncBase = remote.rev;
       adoptWorkspace(remote.workspace, remote.savedAt);
-      sync.state = 'pulled';
-      sync.at = remote.savedAt || '';
-      renderSyncUi();
-      if (announce) toast('Workspace updated from the server.');
+    } else if (state.syncPending || !remote.workspace) {
+      await pushWorkspace(key, announce);
       return;
     }
-    // Nothing has changed here since the last save, so there is nothing to save
-    // again: a sync that always writes churns the revision for no reason.
-    if (!sync.dirty && remote.workspace) {
-      sync.state = 'synced';
-      sync.at = remote.savedAt || sync.at;
-      renderSyncUi();
-      return;
-    }
-    await pushWorkspace(announce);
+    sync.at = remote.savedAt;
+    sync.state = 'synced';
+    if (announce) toast(changed ? 'Workspace updated from the server.' : 'Workspace is up to date.');
   } catch (error) {
-    // 401 means the server did not see a sync key, which stays local rather than
-    // reading as a failure. Any other error is reported as it happened.
-    if (/no_sync_key|sync key|401/i.test(String(error.message || ''))) {
-      sync.state = 'local';
-    } else {
-      sync.state = 'error';
-      sync.message = String(error.message || 'Sync failed.');
-    }
+    if (keyVersion !== sync.keyVersion) return;
+    sync.state = 'error';
+    sync.message = error.message || 'Could not sync. Try again.';
+    if (announce) toast(sync.message, 'error');
+  } finally {
     renderSyncUi();
   }
 }
 
+function syncWorkspace(options = {}) {
+  clearTimeout(sync.timer);
+  if (sync.conflict) return;
+  if (sync.running) {
+    sync.next = { announce: options.announce || sync.next?.announce };
+    return sync.running;
+  }
+  sync.running = syncOnce(options).finally(() => {
+    sync.running = null;
+    const next = sync.next;
+    sync.next = null;
+    if (next) return syncWorkspace(next);
+  });
+  return sync.running;
+}
+
+function resolveSync(useRemote) {
+  const remote = sync.conflict;
+  if (!remote || (useRemote && !remote.workspace)) return;
+  const message = useRemote ? 'Replace your courses on this device with the server copy?' : 'Replace the server copy with the courses on this device?';
+  if (!confirm(message)) return;
+  sync.conflict = null;
+  sync.state = 'idle';
+  state.syncBase = remote.rev;
+  if (useRemote) adoptWorkspace(remote.workspace, remote.savedAt);
+  else {
+    state.syncPending = true;
+    saveLocal();
+  }
+  syncWorkspace({ announce: true });
+}
+
 function queueWorkspacePush() {
-  sync.dirty = true;
   clearTimeout(sync.timer);
   sync.timer = setTimeout(() => syncWorkspace(), SYNC_DEBOUNCE_MS);
 }
@@ -740,11 +870,13 @@ async function api(path, options = {}) {
     // again: the workspace follows the key, so keeping a dead one helps nobody.
     // One retry only, so a server that refuses every key cannot start a loop.
     if (res.status === 401 && !options.retried && (data.error === 'unknown_key' || data.error === 'no_sync_key')) {
-      state.settings.syncKey = '';
-      persist();
-      syncKeyRequest = null;
-      const fresh = await syncKeyReady();
-      if (fresh) return api(path, { ...options, retried: true });
+      if (syncKey && syncKey === state.settings.syncKey && data.error === 'unknown_key') {
+        const result = await fetchJson('/api/sync/register', { method: 'POST' }).catch(() => null);
+        if (result?.response.ok && syncKey === state.settings.syncKey && adoptSyncKey(result.data.key)) {
+          syncWorkspace();
+        }
+      }
+      if (!syncKey || syncKey !== state.settings.syncKey) return api(path, { ...options, retried: true });
     }
     const failure = new Error(data.message || `HTTP ${res.status}`);
     if (res.status === 401 && !options.quiet) {
@@ -819,7 +951,7 @@ async function agent(mode, { text = '', images = [], maxTokens } = {}) {
     // A photographed question is still a question, so its photos go with it.
     const photos = (images || []).filter((entry) => typeof entry === 'string' && entry.startsWith('data:image/')).slice(0, 4);
     if (/Cannot reach the agent server/i.test(error.message) && (String(text || '').trim() || photos.length)) {
-      const next = enqueue(state.pending, {
+      const [entry] = enqueue([], {
         mode,
         text,
         images: photos.length,
@@ -827,11 +959,16 @@ async function agent(mode, { text = '', images = [], maxTokens } = {}) {
         tab: (state.ui || {}).tab,
         fromCache: sent.filter((doc) => doc.fromCache).map((doc) => doc.name),
       });
-      const entry = next[next.length - 1];
-      if (photos.length && entry) await putPhotos(entry.id, photos).catch(() => {});
-      state.pending = next;
-      persist();
+      if (!entry) throw error;
+      if (photos.length) {
+        entry.images = await putPhotos(entry.id, photos).catch(() => 0);
+        if (!entry.images) throw new Error('Could not keep the photos on this device. Try again when connected.');
+      }
+      // Another question may have been queued while the images were written.
+      state.pending = [...queued(state.pending), entry];
+      saveLocal();
       updateStatus();
+      if (sync.storageFailed) throw new Error('Could not save this question. Keep Sage open and retry when connected.');
       throw new Error(`Kept on this device — ${pendingLabel(state.pending)}. It answers as soon as the server is back.`);
     }
     // A turn refused for want of a credential is the moment the person needs the
@@ -863,9 +1000,39 @@ function offerSession(error) {
 }
 
 /* ── health ────────────────────────────────────────────────── */
+let healthAttempt = 0;
+let reconnectTimer;
+let retryDelay = 5000;
+function disconnected() {
+  healthAttempt++;
+  clearTimeout(reconnectTimer);
+  $('netBanner').hidden = false;
+  $('netRetry').disabled = false;
+  $('netText').textContent = navigator.onLine === false ? 'Offline. Sync will resume when you reconnect.' : 'Cannot reach Sage. Retrying automatically.';
+  $('statusDot').className = 'dot bad';
+  $('statusDot').title = 'No server connection';
+  $('modelTag').textContent = 'offline';
+  if (navigator.onLine !== false && !document.hidden) {
+    reconnectTimer = setTimeout(checkHealth, retryDelay);
+    retryDelay = Math.min(60000, retryDelay * 2);
+  }
+}
+
 async function checkHealth() {
+  const attempt = ++healthAttempt;
+  clearTimeout(reconnectTimer);
+  $('netRetry').disabled = true;
   try {
-    health = await api('/api/health', { noKey: true });
+    const { response, data } = await fetchJson('/api/health', {}, 8000);
+    if (attempt !== healthAttempt) return;
+    if (!response.ok || data.ok !== true) throw new Error('Invalid health response');
+    const recovered = !$('netBanner').hidden;
+    $('netBanner').hidden = true;
+    $('netRetry').disabled = false;
+    retryDelay = 5000;
+    health = data;
+    if (recovered || sync.state === 'error') syncWorkspace();
+    if (queued(state.pending).length) flushPending();
     const ok = health.configured;
     $('statusDot').className = `dot ${ok ? 'ok' : 'warn'}`;
     $('statusDot').title = ok ? `connected to ${health.provider}` : 'no model key configured';
@@ -878,10 +1045,8 @@ async function checkHealth() {
       setupStoreAsked = true;
       loadStore();
     }
-  } catch (error) {
-    $('statusDot').className = 'dot bad';
-    $('modelTag').textContent = 'offline';
-    toast(error.message, 'error');
+  } catch {
+    if (attempt === healthAttempt) disconnected();
   }
 }
 
@@ -1123,6 +1288,7 @@ function updateStatus() {
   if (captureKey !== cap.announced) {
     const first = !cap.announced;
     cap.announced = captureKey;
+    if (!first) queueLivePush();
     announce(
       describeCapture({
         listening: cap.listenOn,
@@ -1138,7 +1304,6 @@ function updateStatus() {
   $('btnCamera').classList.toggle('on', cap.cameraOn);
   $('ttsToggle').checked = state.settings.tts;
   syncWatchButtons();
-  persist();
 }
 
 /* transcript */
@@ -1152,6 +1317,7 @@ function pushTranscript(text, meta = {}) {
     take: cap.audioStart ? cap.takeId || cap.audioStart : null,
   };
   state.session.transcript.push(entry);
+  persist();
   cap.words += text.split(/\s+/).filter(Boolean).length;
   const feed = $('transcript');
   feed.querySelector('.empty')?.remove();
@@ -2423,6 +2589,7 @@ async function flushTranscript() {
 /* notes feed */
 function addNote(text, source = 'note') {
   state.session.notes.push({ text, source, at: Date.now() });
+  persist();
   const feed = $('liveNotes');
   feed.querySelector('.empty')?.remove();
   const div = document.createElement('div');
@@ -2475,7 +2642,7 @@ function resetSavedKey() {
   if (!confirm('Forget the gateway key saved on this device? A bought session cannot be restored after this.')) return;
   state.settings.gatewayKey = '';
   state.settings.keyExpiresAt = '';
-  persist();
+  persist({ localOnly: true });
   if ($('setGatewayKey')) $('setGatewayKey').value = '';
   renderGatewayChips([]);
   if ($('gatewayStatus')) $('gatewayStatus').textContent = 'Saved key cleared. The server key is used if it has one.';
@@ -2577,6 +2744,7 @@ function addMemory(notes, source = 'manual') {
     .filter((n) => !state.memory.some((m) => m.toLowerCase() === n.toLowerCase()));
   if (!fresh.length) return 0;
   for (const note of fresh.slice(0, 8)) state.memory.push(note);
+  persist();
   renderMemory();
   updateStatus();
   return fresh.length;
@@ -2694,8 +2862,7 @@ function switchCourse(id, options = {}) {
 function syncNameCourse() {
   const card = $('nameCourse');
   if (!card) return;
-  const named = String(state.persona?.course || '').trim();
-  card.classList.toggle('hidden', Boolean(named) || !isPristine());
+  card.classList.toggle('hidden', !isUnnamedCourse());
 }
 
 function nameCourse() {
@@ -2748,13 +2915,14 @@ function newCourse() {
   hydrateFeeds();
   renderPackStatus();
   renderFoundation();
-  openSettings();
+  if (typeof window.openProfile === 'function') window.openProfile();
+  else openSettings();
   const field = $('setCourse');
   if (field) {
     field.focus();
     field.select();
   }
-  toast('New course — name it, then Save.');
+  toast('New course — name it, then Save profile.');
 }
 
 /* Removing a course takes its notes, history and timetable slots with it, so it
@@ -2787,6 +2955,7 @@ function removeCourse() {
 
 function renderCourseUi() {
   syncNameCourse();
+  $('activeCourseName').textContent = state.persona.course || 'Untitled course';
   const rename = $('courseRename');
   // Not while it is being typed into: re-rendering on every keystroke would fight
   // the person renaming the course.
@@ -2886,11 +3055,11 @@ function timetableTick() {
     state.ui = { ...(state.ui || {}), classKey: key };
     if (slot.courseId !== state.activeId) switchCourse(slot.courseId, { auto: true });
     else renderTimetable();
-    persist();
+    persist({ localOnly: true });
   } else if (!key && seen) {
     state.ui = { ...(state.ui || {}), classKey: '' };
     renderTimetable();
-    persist();
+    persist({ localOnly: true });
   }
 }
 
@@ -4419,7 +4588,7 @@ async function applySessionKey(data, options) {
       ? new Date(Date.now() + Number(data.secondsLeft) * 1000).toISOString()
       : '';
   sessionEndedHandled = false;
-  persist();
+  persist({ localOnly: true });
   renderSessionClock();
   renderGatewayChips(check.models);
   showAutoModel();
@@ -4562,7 +4731,7 @@ async function saveGatewayKey() {
   if (!key) {
     state.settings.gatewayKey = '';
     state.settings.gatewayBase = base;
-    persist();
+    persist({ localOnly: true });
     renderGatewayChips([]);
     status.textContent = 'No gateway key stored — falling back to the server key, if it has one.';
     checkHealth();
@@ -4588,7 +4757,7 @@ async function saveGatewayKey() {
     // A key pasted by hand carries no window; only a claim knows one.
     state.settings.keyExpiresAt = '';
     sessionEndedHandled = false;
-    persist();
+    persist({ localOnly: true });
     renderSessionClock();
     status.textContent = result.message;
     renderGatewayChips(result.models);
@@ -4931,7 +5100,7 @@ async function startPurchase() {
     return;
   }
   state.settings.receiptEmail = email;
-  persist();
+  persist({ localOnly: true });
   busy(button, true);
   if (status) status.textContent = 'Starting the checkout…';
   try {
@@ -5082,19 +5251,8 @@ function openStoreUrl(url) {
 }
 
 function openSettings() {
-  const p = state.persona;
-  $('setName').value = p.name;
-  $('setCourse').value = p.course;
-  $('setTone').value = p.tone;
-  $('setDepth').value = p.depth;
-  $('setHumour').value = String(p.humour);
-  $('setRisk').value = String(p.risk);
-  $('setLanguage').value = state.language;
-  $('setInterval').value = String(state.settings.noteIntervalSec);
   if ($('syncLink')) $('syncLink').value = syncLink();
   if ($('syncJoinInput')) $('syncJoinInput').value = '';
-  $('setAutoNotes').checked = state.settings.autoNotes;
-  $('setTts').checked = state.settings.tts;
   $('settingsStatus').textContent = health
     ? `${health.provider} · ${health.chatModel} · vision ${health.visionModel}`
     : '';
@@ -5115,15 +5273,33 @@ function openSettings() {
 }
 
 function saveSettings() {
-  state.persona.name = $('setName').value.trim().slice(0, 30) || 'Sage';
-  state.persona.course = $('setCourse').value.trim().slice(0, 120);
-  state.persona.tone = $('setTone').value;
-  state.persona.depth = $('setDepth').value;
-  state.persona.humour = Number($('setHumour').value);
-  state.persona.risk = Number($('setRisk').value);
+  state.settings.receiptEmail = String($('setReceiptEmail')?.value || '').trim();
+  saveLocal();
+  if (sync.storageFailed) {
+    if ($('settingsStatus')) $('settingsStatus').textContent = 'Could not save on this device. Back up your courses before closing Sage.';
+    return;
+  }
+  toast('Settings saved on this device.');
+}
+
+let profilePersona;
+function saveProfile() {
+  if (profilePersona !== state.persona) {
+    $('profileStatus').textContent = 'The course changed. Reopen your profile before saving.';
+    return false;
+  }
+  const fields = {
+    name: $('setName').value.trim().slice(0, 30) || 'Sage',
+    course: $('setCourse').value.trim().slice(0, 120),
+    tone: $('setTone').value,
+    depth: $('setDepth').value,
+    humour: Number($('setHumour').value),
+    risk: Number($('setRisk').value),
+  };
+  const changed = Object.keys(fields).some((key) => state.persona[key] !== fields[key]);
+  Object.assign(state.persona, fields);
   state.language = $('setLanguage').value.trim().slice(0, 40);
   state.settings.noteIntervalSec = Math.max(8, Math.min(120, Number($('setInterval').value) || 20));
-  state.settings.receiptEmail = String($('setReceiptEmail')?.value || '').trim();
   state.settings.autoNotes = $('setAutoNotes').checked;
   state.settings.tts = $('setTts').checked;
   clearInterval(cap.noteTimer);
@@ -5135,10 +5311,12 @@ function saveSettings() {
   stashActive();
   renderCourseUi();
   applyDirection();
-  persist();
+  if (changed) persist();
+  saveLocal();
   updateStatus();
   renderMemory();
-  toast('Saved.');
+  if (sync.storageFailed) $('profileStatus').textContent = 'Could not save on this device. Back up your courses before closing Sage.';
+  return !sync.storageFailed;
 }
 
 /* ── foundation documents ──────────────────────────────────── */
@@ -5608,6 +5786,15 @@ let flushingQueue = false;
 async function flushPending() {
   if (flushingQueue || !queued(state.pending).length) return;
   flushingQueue = true;
+  try {
+    await replayPending();
+  } finally {
+    flushingQueue = false;
+    updateStatus();
+  }
+}
+
+async function replayPending() {
   const before = queued(state.pending).length;
   for (const turn of queued(state.pending)) {
     const sent = foundationFor(turn.mode);
@@ -5639,14 +5826,13 @@ async function flushPending() {
     } catch {
       break;
     }
-    state.pending = forget(state.pending, turn.id);
+    if (!res || res.error) break;
     res.fromCache = (turn.fromCache || []).length ? turn.fromCache : sent.filter((doc) => doc.fromCache).map((doc) => doc.name);
-    if (photos.length) await dropPhotos(turn.id).catch(() => {});
-    persist();
     deliverQueued(turn, res);
+    state.pending = forget(state.pending, turn.id);
+    saveLocal();
+    if (photos.length && !sync.storageFailed) await dropPhotos(turn.id).catch(() => {});
   }
-  flushingQueue = false;
-  updateStatus();
   const done = before - queued(state.pending).length;
   if (done > 0) toast(`${done} kept turn${done === 1 ? '' : 's'} answered.`);
 }
@@ -5693,7 +5879,7 @@ async function testConnection() {
    Watch button offers the routes that do work rather than failing. */
 function openTab(name) {
   state.ui = { ...(state.ui || {}), tab: name };
-  persist();
+  persist({ localOnly: true });
   // `aria-selected` is what a screen reader announces; the class alone left it
   // saying "Live" whatever tab was actually open.
   document.querySelectorAll('.tab').forEach((t) => {
@@ -6338,7 +6524,7 @@ function bind() {
     });
     resetContentScroll();
     state.ui = { ...(state.ui || {}), tab: tab.dataset.tab };
-    persist();
+    persist({ localOnly: true });
   });
 
   $('btnPaperStart').onclick = startPaper;
@@ -6348,7 +6534,7 @@ function bind() {
   $('btnAbout')?.addEventListener('click', openAbout);
   $('btnRetryHealth').onclick = checkHealth;
   $('btnSetupBuy').onclick = buyFromSetup;
-  $('btnSaveSettings').onclick = () => setTimeout(saveSettings, 0);
+  $('settingsForm').addEventListener('submit', saveSettings);
   $('btnTestConn').onclick = testConnection;
   $('btnVerifyKey').onclick = async () => {
     await saveGatewayKey();
@@ -6539,17 +6725,19 @@ function bind() {
   $('ttsToggle').onchange = (event) => {
     state.settings.tts = event.target.checked;
     $('setTts').checked = event.target.checked;
-    persist();
+    persist({ localOnly: true });
   };
 
   $('btnClearTranscript').onclick = () => {
     state.session.transcript = [];
+    persist();
     cap.words = 0;
     hydrateFeeds();
     updateStatus();
   };
   $('btnClearNotes').onclick = () => {
     state.session.notes = [];
+    persist();
     hydrateFeeds();
     updateStatus();
   };
@@ -6639,12 +6827,13 @@ function bind() {
   });
   renderFoundation();
 
-  window.addEventListener('online', () => {
-    if (queued(state.pending).length) toast('Back online — replaying what was kept.');
-    flushPending();
+  window.addEventListener('offline', disconnected);
+  window.addEventListener('online', checkHealth);
+  $('netRetry').onclick = checkHealth;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(reconnectTimer);
+    else if (!$('netBanner').hidden || sync.state === 'error') checkHealth();
   });
-  if ($('netRetry')) $('netRetry').addEventListener('click', () => flushPending());
-  if (queued(state.pending).length) flushPending();
 
   $('btnEvolve').onclick = evolve;
   $('btnExport').onclick = exportMemory;
@@ -6653,7 +6842,7 @@ function bind() {
   if ($('btnAnalysisMd')) $('btnAnalysisMd').onclick = () => exportAnalysis('markdown');
   if ($('btnAnalysisJson')) $('btnAnalysisJson').onclick = () => exportAnalysis('json');
   if ($('btnAnalysisBundle')) $('btnAnalysisBundle').onclick = () => exportAnalysis('bundle');
-  if ($('btnAnalysisAll')) $('btnAnalysisAll').onclick = () => exportAnalysis('all');
+  $('backupCourses').onclick = $('btnAnalysisAll').onclick = () => exportAnalysis('all');
   $('btnPackImport').onclick = () => $('packFile').click();
   $('packFile').onchange = (event) => {
     const file = event.target.files?.[0];
@@ -6687,10 +6876,17 @@ function bind() {
   }
   $('btnDeleteCourse').onclick = removeCourse;
   $('btnSlotAdd').onclick = addSlot;
-  $('btnSyncNow').onclick = () => syncWorkspace({ announce: true });
+  $('btnSyncNow').onclick = $('syncBadge').onclick = () => {
+    if (sync.storageFailed) saveLocal();
+    if (sync.conflict) return $('keepLocal').focus();
+    return syncWorkspace({ announce: true });
+  };
+  $('keepLocal').onclick = () => resolveSync(false);
+  $('keepRemote').onclick = () => resolveSync(true);
   if ($('btnSyncCopy')) {
     $('btnSyncCopy').onclick = () => {
       const link = syncLink();
+      if (!link) return toast('Connect to Sage before copying a sync link.', 'error');
       navigator.clipboard?.writeText(link).then(
         () => toast('Sync link copied. Open it on another device, or on the web.'),
         () => {
@@ -6708,9 +6904,11 @@ function bind() {
         return;
       }
       adoptSyncKey(key);
-      if ($('syncLink')) $('syncLink').value = syncLink();
-      await syncWorkspace({ announce: true, preferRemote: true });
-      renderSyncUi();
+      await syncWorkspace({ announce: true });
+      if (sync.conflict) {
+        $('settingsDialog').close();
+        $('backupCourses').focus();
+      }
     };
   }
   if ($('btnSyncNew')) {
@@ -6718,19 +6916,14 @@ function bind() {
       if (!confirm('Make a new sync key? Devices with the old link stop sharing until you give them the new one.')) return;
       // A new key is asked for, not invented here: the server refuses one it did
       // not issue, so a made-up key would leave this device with no workspace.
-      state.settings.syncKey = '';
-      syncKeyRequest = null;
-      state.settings.syncKey = await syncKeyReady();
-      if (!state.settings.syncKey) {
-        toast('Could not get a new sync key from the server.', 'error');
+      const { keyVersion } = sync;
+      const result = await fetchJson('/api/sync/register', { method: 'POST' }).catch(() => null);
+      if (keyVersion !== sync.keyVersion) return;
+      if (!result?.response.ok || !adoptSyncKey(result.data.key)) {
+        toast('Could not get a new sync key. Your old link is unchanged.', 'error');
         return;
       }
-      sync.rev = '';
-      sync.dirty = true;
-      persist();
-      if ($('syncLink')) $('syncLink').value = syncLink();
       await syncWorkspace({ announce: true });
-      renderSyncUi();
     };
   }
   // A link opened while the app is already running is taken the same way as one
@@ -6750,6 +6943,7 @@ function bind() {
     state.memory = [];
     state.persona.traits = [];
     state.evolution = [];
+    persist();
     renderMemory();
     updateStatus();
     toast('Memory wiped.');
@@ -6768,12 +6962,14 @@ function bind() {
     const index = event.target.dataset?.index;
     if (index === undefined) return;
     state.memory.splice(Number(index), 1);
+    persist();
     renderMemory();
     updateStatus();
   });
   $('traitsList').addEventListener('click', (event) => {
     if (event.target.dataset?.trait === undefined) return;
     state.persona.traits.splice(Number(event.target.dataset.trait), 1);
+    persist();
     renderMemory();
   });
 
@@ -6844,11 +7040,11 @@ if ('serviceWorker' in navigator) {
 /* ── profile bridge ──────────────────────────────────────────────
    The profile sheet lives in the shell, but the persona belongs to this
    module's state. Hydrating, saving and counting traits through these calls
-   keeps one copy of the truth: no second name field to go stale, and the same
-   saveSettings() path the Settings dialog has always used. */
+   keeps device preferences separate from the shared course. */
 window.sageProfile = {
   hydrate() {
     const p = state.persona;
+    profilePersona = p;
     $('setName').value = p.name;
     $('setCourse').value = p.course;
     $('setTone').value = p.tone;
@@ -6860,6 +7056,6 @@ window.sageProfile = {
     $('setAutoNotes').checked = state.settings.autoNotes;
     $('setTts').checked = state.settings.tts;
   },
-  save: () => saveSettings(),
+  save: saveProfile,
   traits: () => (Array.isArray(state.persona.traits) ? state.persona.traits.length : 0),
 };

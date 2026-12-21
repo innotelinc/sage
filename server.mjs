@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { handleRequest } from './src/app.mjs';
+import { NATIVE_ORIGINS } from './src/origin.mjs';
 import { handleAdmin } from './src/admin.mjs';
 import { loadUsage, recordRequest } from './src/usage.mjs';
 import { loadAccounts } from './src/accounts.mjs';
@@ -126,8 +127,6 @@ async function sendAbout(req, res, pathname) {
 
 // The bundled shells run on their own origin — capacitor://localhost on iOS,
 // https://app.sage.local on Android — so API calls from them need explicit CORS.
-const NATIVE_ORIGINS = new Set(['capacitor://localhost', 'ionic://localhost', 'https://app.sage.local']);
-
 function applyCors(req, res) {
   const origin = req.headers.origin;
   if (!origin || !NATIVE_ORIGINS.has(origin)) return;
@@ -224,11 +223,12 @@ const server = secure
   ? https.createServer({ cert: await readFile(tlsCert), key: await readFile(tlsKey) }, handler)
   : http.createServer(handler);
 
-server.listen(port, '0.0.0.0', () => {
+const host = process.env.SAGE_HOST || '0.0.0.0';
+server.listen(port, host, () => {
   const configured = Boolean(process.env.AI_API_KEY || process.env.OPENAI_API_KEY);
   console.log(`\n  Sage · course-taking agent`);
   console.log(`  local:   ${scheme}://localhost:${port}`);
-  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
+  for (const [name, addresses] of Object.entries(host === '0.0.0.0' ? os.networkInterfaces() : {})) {
     for (const address of addresses || []) {
       if (address.family === 'IPv4' && !address.internal) {
         console.log(`  ${name.padEnd(7)} ${scheme}://${address.address}:${port}${secure ? '  (open this on your phone)' : '  (needs HTTPS for mic/screen)'}`);

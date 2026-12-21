@@ -12,6 +12,9 @@
  * with. `APP_ORIGIN` names the site outright for a setup that rewrites both.
  */
 
+// Keep the native shells' CORS and write policies in agreement.
+export const NATIVE_ORIGINS = new Set(['capacitor://localhost', 'ionic://localhost', 'https://app.sage.local']);
+
 /** The host the caller dialled, as the proxy chain reports it. */
 export function addressOf(request, url) {
   return String(request.headers.get('x-forwarded-host') || request.headers.get('host') || (url ? url.host : '') || '')
@@ -25,6 +28,9 @@ export function writeIsSameOrigin(request, url, env = {}) {
   const origin = String(request.headers.get('origin') || '').trim();
   // A native shell sends no Origin at all, and another page cannot make it send one.
   if (!origin) return true;
+  if (NATIVE_ORIGINS.has(origin)) {
+    return !request.headers.has('cookie') && Boolean(request.headers.get('x-sage-sync')?.trim());
+  }
   let from;
   try {
     from = new URL(origin);
