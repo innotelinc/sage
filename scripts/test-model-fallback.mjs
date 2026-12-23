@@ -408,5 +408,39 @@ const allBusyNext = await ask({ key: 'sk-remember-all-0003' });
 assert.equal(allBusyNext.status, 502);
 assert.ok(calls.length > 0, 'the cooldown does not leave the next turn with nothing to try');
 
+/* ── a reasoning preview does not outrank the stable vision model ── */
+reset({
+  models: () => ['gemini/gemini-3-flash-preview', 'gemini/gemini-2.5-flash'],
+  reply: () => ok(),
+});
+const rankedVision = await ask({ key: 'sk-vision-rank-0020', images: [IMG] });
+const rankedVisionBody = await rankedVision.json();
+assert.equal(rankedVision.status, 200);
+assert.equal(rankedVisionBody.model, 'gemini/gemini-2.5-flash', 'the stable vision model is chosen before a reasoning preview');
+assert.deepEqual(calls, ['gemini/gemini-2.5-flash']);
+
+/* ── a structured reply cut off at the token limit falls to the next model ── */
+const cutOff = () =>
+  new Response(
+    JSON.stringify({
+      choices: [{ message: { content: '{"answer":"Osmosis' }, finish_reason: 'length' }],
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
+reset({
+  models: () => ['gemini/gemini-2.5-flash', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  reply: (model) => (model === 'gemini/gemini-2.5-flash' ? cutOff() : ok()),
+});
+const cutTurn = await ask({ key: 'sk-vision-cut-0021', images: [IMG], mode: 'brief' });
+const cutTurnBody = await cutTurn.json();
+assert.equal(cutTurn.status, 200, 'the next model completes the turn');
+assert.equal(cutTurnBody.model, 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'a cut-off JSON reply is not accepted');
+assert.ok(cutTurnBody.structured, 'the complete reply is parsed into the form');
+assert.deepEqual(calls, ['gemini/gemini-2.5-flash', 'nvidia/nemotron-3.5-super-vl-120b-a12b']);
+calls.length = 0;
+const cutNext = await ask({ key: 'sk-vision-cut-0021', images: [IMG], mode: 'brief' });
+assert.equal(cutNext.status, 200);
+assert.deepEqual(calls, ['nvidia/nemotron-3.5-super-vl-120b-a12b'], 'the cut-off model is not remembered as the preferred pick');
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

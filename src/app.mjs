@@ -296,6 +296,7 @@ async function handleChat(body, cfg) {
   // that answers; answers, quizzes, essays and the self-review take the best.
   const tier = mode === 'note' || mode === 'phrase' ? 'fast' : 'best';
   const wantsVision = images.length > 0;
+  const expectsJson = ['answer', 'quiz', 'evolve', 'paper', 'mark', 'brief'].includes(mode);
   // A pinned model — the app's choice, or AI_CHAT_MODEL — is the first attempt,
   // never the only one: the gateway retires ids without notice, and a turn must
   // not fail because the id it prefers stopped being served.
@@ -322,7 +323,7 @@ async function handleChat(body, cfg) {
 
   let result;
   try {
-    result = await answerWithFallback(cfg, { tier, wantsVision, pinned, ask });
+    result = await answerWithFallback(cfg, { tier, wantsVision, pinned, requireJson: expectsJson, ask });
   } catch (error) {
     if (error instanceof Response) {
       if (isKeyRejected(error.status, '')) {
@@ -357,7 +358,7 @@ async function handleChat(body, cfg) {
   const { content, payload: data, model } = result;
 
   const { text: visible, notes } = parseMemory(content);
-  const structured = ['answer', 'quiz', 'evolve', 'paper', 'mark', 'brief'].includes(mode) ? parseStructured(visible) : null;
+  const structured = expectsJson ? parseStructured(visible) : null;
 
   return json({
     reply: visible,

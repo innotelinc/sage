@@ -92,6 +92,10 @@ function rankVisionModel(id) {
   else if (/gemma-?4|gemma-?3|nemotron.*(vl|omni)|llama-4/.test(name)) score = 84;
   else if (/vl|omni|vision|maverick|scout/.test(name)) score = 80;
   else if (/flash|mini|fast|lite/.test(name)) score = 78;
+  // A preview or reasoning id spends the output budget thinking before it
+  // writes. For reading a page, keep it just below the stable model of the
+  // same family so a cut-off JSON reply does not become the usual pick.
+  if (/preview|thinking|reasoning/.test(name)) score -= 3;
   if (/cheap|thrifty|free|chaos/.test(name)) score -= 25;
   if (/^auto\//.test(name)) score -= 12;
   return score;
@@ -477,7 +481,7 @@ function forgetRefusal(cfg, model) {
  * Returns `{ ok: true, model, response, content, payload }`, or
  * `{ ok: false, keyRejected: { status } | null, tried, upstreamStatus, detail }`.
  */
-export async function answerWithFallback(cfg, { tier = 'best', wantsVision = false, pinned = '', ask }) {
+export async function answerWithFallback(cfg, { tier = 'best', wantsVision = false, pinned = '', requireJson = false, ask }) {
   const timeout = tier === 'fast' ? FAST_TIMEOUT_MS : BEST_TIMEOUT_MS;
   const wrappedAsk = (candidate) =>
     ask(candidate).then(
@@ -532,6 +536,16 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
         const payload = await response.json().catch(() => null);
         const raw = payload?.choices?.[0]?.message?.content;
         const content = Array.isArray(raw) ? raw.map((p) => p?.text || '').join('') : String(raw || '');
+        const finish = payload?.choices?.[0]?.finish_reason;
+        // A structured reply cut off at the token limit is incomplete JSON, so
+        // the app would see an empty form. Try the next model instead, and do
+        // not remember this one as the preferred pick for the next turn.
+        if (requireJson && content.trim() && (finish === 'length' || finish === 'max_tokens')) {
+          upstream = response;
+          detail = 'The model ran out of tokens before the JSON reply was complete.';
+          rememberSilent(cfg, candidate);
+          continue;
+        }
         // An id that answers with no text has not answered: the next one is.
         if (content.trim()) {
           rememberModel(cfg, candidate, picked);

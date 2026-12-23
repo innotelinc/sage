@@ -4032,7 +4032,7 @@ async function readBrief() {
         .filter(Boolean)
         .join('\n\n'),
       images,
-      maxTokens: 1600,
+      maxTokens: 4000,
     });
     const brief = res.structured || {};
     const read = [];

@@ -363,18 +363,18 @@ jobs:
           test -f "$PUBLIC/audio-chunk.js" || { echo "audio-chunk.js is not in the archive"; exit 1; }
           grep -q "CHUNK_RATE = 16000" "$PUBLIC/audio-chunk.js" || { echo "audio-chunk.js does not resample to 16 kHz"; exit 1; }
           grep -q "audio-chunk.js" "$PUBLIC/sw.js" || { echo "sw.js does not cache audio-chunk.js"; exit 1; }
-          grep -q "sage-shell-v65" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v65"; exit 1; }
+          grep -q "sage-shell-v66" "$PUBLIC/sw.js" || { echo "sw.js is not sage-shell-v66"; exit 1; }
           grep -q "styles.css?v=4.9.12" "$PUBLIC/index.html" || { echo "index.html does not load styles.css?v=4.9.12"; exit 1; }
           grep -q 'Shrinks into the room the banner leaves' "$PUBLIC/styles.css" || { echo "the shell does not shrink under the banner"; exit 1; }
           grep -q 'min-height: calc(44px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the sheet bar does not clear the island"; exit 1; }
           grep -q 'calc(20px + var(--safe-t))' "$PUBLIC/styles.css" || { echo "the citation panel does not clear the island"; exit 1; }
           grep -q 'inset-block: calc(var(--safe-t) + var(--s3)) auto' "$PUBLIC/styles.css" || { echo "the profile dialog does not clear the island"; exit 1; }
-          grep -q "app.js?v=6.0.5" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=6.0.5"; exit 1; }
+          grep -q "app.js?v=6.0.6" "$PUBLIC/index.html" || { echo "index.html does not load app.js?v=6.0.6"; exit 1; }
           grep -q "essaySaved" "$PUBLIC/index.html" || { echo "index.html has no saved-essay list"; exit 1; }
           grep -q "sheetView" "$PUBLIC/index.html" || { echo "index.html has no in-page revision sheet"; exit 1; }
           grep -q 'value="125"' "$PUBLIC/index.html" || { echo "the essay default is not 125 words"; exit 1; }
           grep -q "gatherEvolution" "$PUBLIC/understand.js" || { echo "understand.js does not gather the voice from writing and audio"; exit 1; }
-          echo "archive carries recordings.js (takes, 512 MB), audio-chunk.js (WAV at 16 kHz), sw.js (sage-shell-v65, caches audio-chunk.js), index.html (app.js?v=6.0.5, styles.css?v=4.9.12, essay default 125), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
+          echo "archive carries recordings.js (takes, 512 MB), audio-chunk.js (WAV at 16 kHz), sw.js (sage-shell-v66, caches audio-chunk.js), index.html (app.js?v=6.0.6, styles.css?v=4.9.12, essay default 125), styles.css (overlays below the island, shell shrinks under the banner), a keyless retry for servers older than the sync key, saved essays, in-page sheet"
 
       - name: Verify the extension is inside the app
         run: |
