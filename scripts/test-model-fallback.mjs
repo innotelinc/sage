@@ -19,6 +19,8 @@ const calls = [];
 let catalogue = () => [];
 let answers = () => new Response('{}', { status: 404 });
 let modelsCalls = 0;
+let lastHeaders = {};
+let lastBody = {};
 
 globalThis.fetch = async (url, init = {}) => {
   const target = String(url);
@@ -33,6 +35,8 @@ globalThis.fetch = async (url, init = {}) => {
   }
   const body = JSON.parse(init.body || '{}');
   calls.push(body.model);
+  lastHeaders = init.headers || {};
+  lastBody = body;
   return answers(body.model);
 };
 
@@ -53,7 +57,7 @@ const gone = (model) =>
 const runtime = { authorise: () => true };
 
 let turn = 0;
-function ask({ model, key, mode = 'answer', images } = {}) {
+function ask({ model, key, mode = 'answer', images, maxTokens } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (key) headers['x-ai-key'] = key;
   if (model) headers['x-ai-model'] = model;
@@ -61,7 +65,13 @@ function ask({ model, key, mode = 'answer', images } = {}) {
     new Request('http://localhost/api/chat', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ mode, text: 'What is osmosis?', temperature: 0.2, ...(images ? { images } : {}) }),
+      body: JSON.stringify({
+        mode,
+        text: 'What is osmosis?',
+        temperature: 0.2,
+        ...(images ? { images } : {}),
+        ...(maxTokens ? { maxTokens } : {}),
+      }),
     }),
     { AI_BASE_URL: BASE, AI_API_KEY: key || `sk-test-key-${++turn}` },
     runtime
@@ -441,6 +451,37 @@ calls.length = 0;
 const cutNext = await ask({ key: 'sk-vision-cut-0021', images: [IMG], mode: 'brief' });
 assert.equal(cutNext.status, 200);
 assert.deepEqual(calls, ['nvidia/nemotron-3.5-super-vl-120b-a12b'], 'the cut-off model is not remembered as the preferred pick');
+
+/* ── a gateway provider with no transport is never chosen ── */
+reset({
+  models: () => ['cxa/gpt-6.2-sol', 'cfp/meta-llama/llama-3.3-70b-instruct-fp8-fast', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  reply: () => ok(),
+});
+const liveVision = await ask({ key: 'sk-unconfigured-0022', images: [IMG] });
+assert.equal(liveVision.status, 200);
+assert.equal((await liveVision.json()).model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+assert.deepEqual(calls, ['nvidia/nemotron-3.5-super-vl-120b-a12b'], 'codex app-server and Playground are skipped');
+
+reset({
+  models: () => ['cxa/gpt-6.2-sol', 'cfp/meta-llama/llama-3.3-70b-instruct-fp8-fast', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  reply: () => ok(),
+});
+const liveText = await ask({ key: 'sk-unconfigured-0023' });
+assert.equal(liveText.status, 200);
+assert.equal((await liveText.json()).model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+assert.deepEqual(calls, ['nvidia/nemotron-3.5-super-vl-120b-a12b']);
+
+/* ── the gateway's shared memory and memory tools are left out ── */
+reset({ models: () => ['gemini/gemini-2.5-flash'], reply: () => ok() });
+const noMemory = await ask({ key: 'sk-no-memory-0024' });
+assert.equal(noMemory.status, 200);
+assert.equal(lastHeaders['x-omniroute-no-memory'], 'true', 'Sage opts out of gateway memory and skills');
+
+/* ── an older app asking for 1600 tokens still gets the full brief budget ── */
+reset({ models: () => ['gemini/gemini-2.5-flash'], reply: () => ok() });
+const oldBrief = await ask({ key: 'sk-brief-budget-0025', mode: 'brief', images: [IMG], maxTokens: 1600 });
+assert.equal(oldBrief.status, 200);
+assert.equal(lastBody.max_tokens, 4000, 'a brief keeps 4000 tokens even when the old app asks for 1600');
 
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

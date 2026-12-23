@@ -269,7 +269,12 @@ async function ocrImage(buffer, mime, cfg) {
   const ask = (candidate) =>
     fetch(`${cfg.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}) },
+      headers: {
+        'content-type': 'application/json',
+        // Keep the gateway's shared memory and memory tools out of OCR, as in chat.
+        'x-omniroute-no-memory': 'true',
+        ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}),
+      },
       body: JSON.stringify({
         model: candidate,
         temperature: 0.1,

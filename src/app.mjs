@@ -301,18 +301,27 @@ async function handleChat(body, cfg) {
   // never the only one: the gateway retires ids without notice, and a turn must
   // not fail because the id it prefers stopped being served.
   const pinned = cfg.autoModel ? '' : images.length ? cfg.visionModel : cfg.chatModel;
+  // A structured reply (a brief, an answer, a mark) can spend a small budget on
+  // half a form. The installed iOS app still asks for 1600, so the server keeps
+  // 4000 for those modes instead of trusting the older build's number.
+  const askedTokens = Number(body.maxTokens) > 0 ? Math.min(Number(body.maxTokens), 4000) : 1600;
+  const maxTokens = expectsJson ? 4000 : askedTokens;
 
   const ask = (candidate) =>
     fetch(`${cfg.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        // The shared gateway key carries other apps' memory and injects a
+        // memory_save tool. The model then calls that tool instead of answering
+        // and Sage receives no text. Sage keeps its own memory, so opt out.
+        'x-omniroute-no-memory': 'true',
         ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}),
       },
       body: JSON.stringify({
         model: candidate,
         temperature: typeof body.temperature === 'number' ? body.temperature : spec.temperature,
-        max_tokens: Number(body.maxTokens) > 0 ? Math.min(Number(body.maxTokens), 4000) : 1600,
+        max_tokens: maxTokens,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: userContent },

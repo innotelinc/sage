@@ -10,6 +10,11 @@
 /* ── automatic model choice ───────────────────────────────── */
 const NON_CHAT = /embed|whisper|tts|speech|audio|transcribe|rerank|moderation|guard|dall|sdxl|stable-diffusion|flux|image-gen/i;
 
+/* Providers whose transport is not configured on the gateway (Codex app-server,
+   Cloudflare Playground's browser). They stay in /v1/models and rank high on
+   their names, then answer 503 every time, so auto choice leaves them out. */
+const UNCONFIGURED_PROVIDER = /^(cxa|codex-app-server|cfp|cloudflare-playground)\//i;
+
 /** A model that answered nothing, or did not answer in time, is not first in
  * line next turn either. A slow one that answers on the second attempt still
  * gets picked first on the first attempt, so the same stall happens again.
@@ -37,7 +42,7 @@ function rankModel(id) {
 }
 
 function pickBestModel(models) {
-  const usable = models.filter((id) => id && !NON_CHAT.test(id));
+  const usable = models.filter((id) => id && !NON_CHAT.test(id) && !UNCONFIGURED_PROVIDER.test(id));
   if (!usable.length) return '';
   return usable
     .map((id) => ({ id, score: rankModel(id) }))
@@ -62,7 +67,7 @@ function rankFastModel(id) {
 }
 
 function pickFastModel(models) {
-  const usable = models.filter((id) => id && !NON_CHAT.test(id));
+  const usable = models.filter((id) => id && !NON_CHAT.test(id) && !UNCONFIGURED_PROVIDER.test(id));
   if (!usable.length) return '';
   return usable
     .map((id) => ({ id, score: rankFastModel(id) }))
@@ -78,7 +83,7 @@ const VISION_GEN = /image|lyria|embedding|aihorde|banana|inpaint|deep-research|r
 
 function visionIds(models) {
   return (models || []).filter(
-    (id) => id && !NON_CHAT.test(id) && !VISION_GEN.test(id) && VISION_ID.test(id)
+    (id) => id && !NON_CHAT.test(id) && !VISION_GEN.test(id) && !UNCONFIGURED_PROVIDER.test(id) && VISION_ID.test(id)
   );
 }
 
@@ -309,7 +314,11 @@ function isKeyRejected(status, detail) {
    the key's connection allowlist, or every account on it rate limited (429).
    One such answer means the other ids on that provider will answer the same
    way, so the turn moves to another provider instead of spending a call each. */
-const PROVIDER_REFUSED_CODES = new Set(['provider_not_configured', 'permission_denied']);
+const PROVIDER_REFUSED_CODES = new Set([
+  'provider_not_configured',
+  'permission_denied',
+  'codex_app_server_unconfigured',
+]);
 
 function providerRefused(status, detail) {
   if (status === 429) return true;
@@ -351,7 +360,7 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   const gone = goneModels(cfg);
   const score = tier === 'fast' ? rankFastModel : rankModel;
   const ranked = models
-    .filter((id) => id && !NON_CHAT.test(id) && !gone.has(id))
+    .filter((id) => id && !NON_CHAT.test(id) && !UNCONFIGURED_PROVIDER.test(id) && !gone.has(id))
     .map((id) => ({ id, score: score(id) }))
     .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
     .map((entry) => entry.id);
