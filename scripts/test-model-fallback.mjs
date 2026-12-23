@@ -483,5 +483,14 @@ const oldBrief = await ask({ key: 'sk-brief-budget-0025', mode: 'brief', images:
 assert.equal(oldBrief.status, 200);
 assert.equal(lastBody.max_tokens, 4000, 'a brief keeps 4000 tokens even when the old app asks for 1600');
 
+/* ── the fast tier asks the gateway route before slow raw ids ── */
+reset({
+  models: () => ['auto/best-fast', 'cf/@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'gemini/gemini-2.5-flash'],
+  reply: () => ok(),
+});
+const fastReady = await ask({ key: 'sk-fast-route-0026', mode: 'note' });
+assert.equal(fastReady.status, 200);
+assert.deepEqual(calls, ['auto/best-fast'], 'note and readiness turns go to auto/best-fast first');
+
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

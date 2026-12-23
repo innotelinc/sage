@@ -375,7 +375,15 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   // out to be a listed model the gateway refuses. The gateway's own meta-route is
   // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  const ordered = [preferred, ...pool.slice(0, 5), cfg.chatModel, route].filter((id) => id && !gone.has(id));
+  // The readiness probe and running notes run on the fast tier. Its raw ranking
+  // starts with ids whose provider is cooling down and waits through the
+  // gateway's own retries. When the key lists the gateway's fast route, ask it
+  // first; a model that already answered is still ahead of it.
+  const ordered = (
+    tier === 'fast' && models.includes(route)
+      ? [preferred, route, ...pool.slice(0, 5), cfg.chatModel]
+      : [preferred, ...pool.slice(0, 5), cfg.chatModel, route]
+  ).filter((id) => id && !gone.has(id));
   return [...new Set(withoutRefusedProviders(cfg, ordered))].slice(0, 7);
 }
 
