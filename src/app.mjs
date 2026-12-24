@@ -292,9 +292,10 @@ async function handleChat(body, cfg) {
   // Nothing to pick: the best model this credential can call is chosen here, and
   // a model the gateway then refuses falls back to the configured default rather
   // than failing the turn.
-  // Notes and spoken phrasing run every few seconds and take the cheapest model
-  // that answers; answers, quizzes, essays and the self-review take the best.
-  const tier = mode === 'note' || mode === 'phrase' ? 'fast' : 'best';
+  // Notes and spoken phrasing run every few seconds, and Read & extract is a
+  // read-then-notes pass the user waits on; all three take the fast route.
+  // Answers, quizzes, essays and the self-review take the best.
+  const tier = mode === 'note' || mode === 'phrase' || mode === 'read' ? 'fast' : 'best';
   const wantsVision = images.length > 0;
   const expectsJson = ['answer', 'quiz', 'evolve', 'paper', 'mark', 'brief'].includes(mode);
   // A pinned model — the app's choice, or AI_CHAT_MODEL — is the first attempt,
@@ -307,8 +308,10 @@ async function handleChat(body, cfg) {
   const askedTokens = Number(body.maxTokens) > 0 ? Math.min(Number(body.maxTokens), 4000) : 1600;
   const maxTokens = expectsJson ? 4000 : askedTokens;
 
-  const ask = (candidate) =>
-    fetch(`${cfg.baseUrl}/chat/completions`, {
+  const ask = (candidate, timeoutMs) => {
+    const cap = tier === 'fast' ? FAST_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS;
+    const limit = Math.max(1000, Math.min(cap, Number(timeoutMs) > 0 ? Number(timeoutMs) : cap));
+    return fetch(`${cfg.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -327,8 +330,10 @@ async function handleChat(body, cfg) {
           { role: 'user', content: userContent },
         ],
       }),
-      signal: AbortSignal.timeout(tier === 'fast' ? FAST_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS),
+      // The fallback passes the time left in the turn; never wait past it.
+      signal: AbortSignal.timeout(limit),
     });
+  };
 
   let result;
   try {

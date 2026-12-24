@@ -171,6 +171,10 @@ const modelCache = new Map();
 const MODEL_TTL_MS = 10 * 60_000;
 const FAST_TIMEOUT_MS = 30_000;
 const BEST_TIMEOUT_MS = 120_000;
+// One turn is bounded across every id it tries: a slow or silent model can
+// otherwise keep the app waiting for minutes while the list falls through.
+const FAST_TOTAL_MS = 45_000;
+const BEST_TOTAL_MS = 90_000;
 
 /** The model ids a credential may call, remembered for ten minutes. */
 async function modelsForKey(cfg, refresh = false) {
@@ -181,7 +185,7 @@ async function modelsForKey(cfg, refresh = false) {
   try {
     const res = await fetch(`${cfg.baseUrl}/models`, {
       headers: { authorization: `Bearer ${cfg.key}`, accept: 'application/json' },
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return hit ? hit.models : [];
     const body = await res.json().catch(() => ({}));
@@ -370,20 +374,19 @@ async function modelCandidates(cfg, tier = 'best', refresh = false) {
   const preferred = gone.has(remembered) ? '' : remembered;
   // A provider that refused this key a moment ago is not first in line again.
   const pool = withoutRefusedProviders(cfg, ranked);
-  // The configured default goes in before the long tail: it is the one id known
-  // to be served, so a first turn answers even when every ranked candidate turns
-  // out to be a listed model the gateway refuses. The gateway's own meta-route is
-  // the last resort — `best-fast` for the cheap tier, `best-chat` otherwise.
+  // The gateway's own route is the quickest way to a served model on a fresh
+  // credential: the raw ranking starts with ids whose provider is cooling down,
+  // and cfg.chatModel can name a default the gateway no longer serves (a 404
+  // that can take half a minute). A model that already answered stays first;
+  // the route is next when the key lists it, or when the catalogue could not be
+  // read at all. A configured default is kept only when the key lists it, so an
+  // unsupported default costs no call.
   const route = tier === 'fast' ? 'auto/best-fast' : 'auto/best-chat';
-  // The readiness probe and running notes run on the fast tier. Its raw ranking
-  // starts with ids whose provider is cooling down and waits through the
-  // gateway's own retries. When the key lists the gateway's fast route, ask it
-  // first; a model that already answered is still ahead of it.
-  const ordered = (
-    tier === 'fast' && models.includes(route)
-      ? [preferred, route, ...pool.slice(0, 5), cfg.chatModel]
-      : [preferred, ...pool.slice(0, 5), cfg.chatModel, route]
-  ).filter((id) => id && !gone.has(id));
+  const routeReady = models.includes(route) || !models.length;
+  const defaultModel = !models.length || models.includes(cfg.chatModel) ? cfg.chatModel : '';
+  const ordered = [preferred, routeReady ? route : '', ...pool.slice(0, 5), defaultModel].filter(
+    (id) => id && !gone.has(id)
+  );
   return [...new Set(withoutRefusedProviders(cfg, ordered))].slice(0, 7);
 }
 
@@ -498,13 +501,34 @@ function forgetRefusal(cfg, model) {
  * Returns `{ ok: true, model, response, content, payload }`, or
  * `{ ok: false, keyRejected: { status } | null, tried, upstreamStatus, detail }`.
  */
-export async function answerWithFallback(cfg, { tier = 'best', wantsVision = false, pinned = '', requireJson = false, ask }) {
-  const timeout = tier === 'fast' ? FAST_TIMEOUT_MS : BEST_TIMEOUT_MS;
-  const wrappedAsk = (candidate) =>
-    ask(candidate).then(
-      (response) => [response],
-      (error) => [null, error]
-    );
+export async function answerWithFallback(cfg, { tier = 'best', wantsVision = false, pinned = '', requireJson = false, ask, totalMs }) {
+  const budget = Number(totalMs) > 0 ? Number(totalMs) : tier === 'fast' ? FAST_TOTAL_MS : BEST_TOTAL_MS;
+  const deadline = Date.now() + budget;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  // One id never gets the whole turn: the ask is given the time left, and the
+  // race is the guard for an ask that ignores the timeout. Without this, a
+  // stalled model keeps Read & extract waiting for minutes while every
+  // candidate ahead of a working one is tried in turn.
+  const wrappedAsk = (candidate) => {
+    const left = remaining();
+    if (left <= 0) return Promise.resolve([null, new Error('The turn ran out of time before the model answered.')]);
+    const call = Promise.resolve().then(() => ask(candidate, left));
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      timer = setTimeout(() => finish([null, new Error('The model did not answer in time.')]), Math.max(1, left));
+      call.then(
+        (response) => finish([response]),
+        (error) => finish([null, error])
+      );
+    });
+  };
   let upstream = null;
   let fatal = null;
   let detail = '';
@@ -520,6 +544,10 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
     for (const candidate of list) {
       if (!candidate || tried.has(candidate)) continue;
       if (deadProviders.has(providerOf(candidate))) continue;
+      if (remaining() <= 0) {
+        detail = detail || 'The turn ran out of time while models were tried.';
+        break;
+      }
       tried.add(candidate);
       let response;
       let error;
@@ -612,10 +640,12 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
   const candidates = (refresh) =>
     wantsVision ? visionCandidates(cfg, tier, refresh) : modelCandidates(cfg, tier, refresh);
 
-  let answer = await attempt([pinned, ...(await candidates(false))].filter(Boolean));
+  let answer = null;
+  if (remaining() > 0) answer = await attempt([pinned, ...(await candidates(false))].filter(Boolean));
   // Every listed id was refused, so the list itself is the stale part: read it
-  // again, past the ten-minute cache, and try what has appeared since.
-  if (!answer && !fatal) answer = await attempt(await candidates(true));
+  // again, past the ten-minute cache, and try what has appeared since. A turn
+  // that has spent its budget stops here rather than starting a second search.
+  if (!answer && !fatal && remaining() > 0) answer = await attempt(await candidates(true));
 
   if (!answer && fatal) {
     if (fatal instanceof Response) {
@@ -630,7 +660,7 @@ export async function answerWithFallback(cfg, { tier = 'best', wantsVision = fal
     keyRejected: fatal ? { status: fatal.status } : null,
     tried: tried.size,
     upstreamStatus: upstream ? upstream.status : 0,
-    detail,
+    detail: detail || 'The turn ran out of time before any model answered.',
   };
 }
 
@@ -651,4 +681,6 @@ export {
   pickVisionModel,
   FAST_TIMEOUT_MS,
   BEST_TIMEOUT_MS,
+  FAST_TOTAL_MS,
+  BEST_TOTAL_MS,
 };

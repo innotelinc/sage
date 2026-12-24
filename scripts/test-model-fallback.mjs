@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { handleRequest } from '../src/app.mjs';
+import { answerWithFallback } from '../src/model-choice.mjs';
 
 const BASE = 'https://gw.test/v1';
 
@@ -491,6 +492,34 @@ reset({
 const fastReady = await ask({ key: 'sk-fast-route-0026', mode: 'note' });
 assert.equal(fastReady.status, 200);
 assert.deepEqual(calls, ['auto/best-fast'], 'note and readiness turns go to auto/best-fast first');
+
+/* ── the best tier asks the gateway route before raw ids and the stale default ── */
+reset({
+  models: () => ['auto/best-chat', 'codex/gpt-5.6-luna', 'gemini/gemini-2.5-flash'],
+  reply: () => ok(),
+});
+const bestReady = await ask({ key: 'sk-best-route-0027' });
+assert.equal(bestReady.status, 200);
+assert.deepEqual(calls, ['auto/best-chat'], 'an uncached best turn goes to auto/best-chat first');
+
+/* ── Read & extract runs on the fast route so a PDF note does not stall ── */
+reset({
+  models: () => ['auto/best-fast', 'auto/best-chat', 'gemini/gemini-2.5-flash'],
+  reply: () => ok(),
+});
+const readTurn = await ask({ key: 'sk-read-fast-0028', mode: 'read' });
+assert.equal(readTurn.status, 200);
+assert.deepEqual(calls, ['auto/best-fast'], 'Read & extract runs on the fast route');
+
+/* ── a stalled model stops at the turn budget, not after every id ── */
+reset({ models: () => ['auto/best-fast', 'gemini/gemini-2.5-flash'], reply: () => ok() });
+const stalledStart = Date.now();
+const stalled = await answerWithFallback(
+  { baseUrl: BASE, key: 'sk-deadline-0029', chatModel: 'gpt-4o-mini', visionModel: 'gpt-4o-mini', autoModel: true },
+  { tier: 'fast', totalMs: 80, ask: () => new Promise(() => {}) }
+);
+assert.equal(stalled.ok, false, 'a stalled gateway does not hang the turn');
+assert.ok(Date.now() - stalledStart < 1000, 'the turn returns at its budget');
 
 globalThis.fetch = realFetch;
 console.log('  model fallback: a retired model is skipped, the picker stops offering it, and the next turn skips it too');

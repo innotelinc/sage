@@ -42,12 +42,12 @@ async function testAsync(name, fn) {
 }
 
 /** A PDF with one content stream, optionally FlateDecode'd. */
-function makePdf(content, { compress = true } = {}) {
+function makePdf(content, { compress = true, extra = '' } = {}) {
   const payload = compress ? deflateSync(Buffer.from(content, 'latin1')) : Buffer.from(content, 'latin1');
   const head = Buffer.from(
     `%PDF-1.4\n1 0 obj\n<< /Type /Page /MediaBox [0 0 612 792] >>\nendobj\n2 0 obj\n<< /Length ${payload.length}${
       compress ? ' /Filter /FlateDecode' : ''
-    } >>\nstream\n`,
+    }${extra ? ` ${extra}` : ''} >>\nstream\n`,
     'latin1'
   );
   const tail = Buffer.from('\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1');
@@ -137,6 +137,26 @@ test('a scanned PDF says it has no text instead of inventing some', () => {
   const { text, note } = extractPdfText(makePdf('q 612 0 0 792 0 0 cm /Im0 Do Q', { compress: false }));
   assert.equal(text, '');
   assert.match(note, /scan/i);
+});
+
+test('an image stream is skipped instead of being scanned as text', () => {
+  const pdf = makePdf(PDF_CONTENT, { compress: true, extra: '/Subtype /Image /Width 1 /Height 1' });
+  const { text } = extractPdfText(pdf, { inflateSync, inflateRawSync });
+  assert.equal(text, '');
+});
+
+test('a content stream is inflated with an output limit', () => {
+  let seen = null;
+  const zlib = {
+    inflateSync: (bytes, options) => {
+      seen = options;
+      return inflateSync(bytes, options);
+    },
+    inflateRawSync,
+  };
+  const { text } = extractPdfText(makePdf(PDF_CONTENT), zlib);
+  assert.match(text, /selectively permeable/);
+  assert.ok(seen && seen.maxOutputLength > 0, 'the inflate call carries a size limit');
 });
 
 test('a .docx is unpacked paragraph by paragraph', () => {

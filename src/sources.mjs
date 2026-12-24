@@ -19,6 +19,10 @@ import { answerWithFallback, BEST_TIMEOUT_MS } from './model-choice.mjs';
 const MAX_FILES = 6;
 const MAX_BYTES = 12 * 1024 * 1024;
 const MAX_DOC_CHARS = 60000;
+// A Flate stream can expand a small file into hundreds of megabytes while the
+// server is blocked decoding it; cap one stream and one hex string search.
+const MAX_INFLATE_BYTES = 16 * 1024 * 1024;
+const MAX_HEX_CHARS = 2048;
 
 const TEXT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'vtt', 'srt', 'json', 'rtf', 'html', 'htm']);
 
@@ -95,15 +99,17 @@ function pdfContentText(content) {
       out.push(text);
       continue;
     }
-    // A hex string, but not the « of a dictionary.
+    // A hex string, but not the « of a dictionary. The close is searched in a
+    // bounded window: a stray '<' in binary content must not scan the whole
+    // decoded stream again at every following character.
     if (ch === '<' && content[i + 1] !== '<') {
-      const end = content.indexOf('>', i);
-      if (end > i) {
-        const hex = content.slice(i + 1, end).replace(/[^0-9a-fA-F]/g, '');
+      const close = content.slice(i + 1, i + 1 + MAX_HEX_CHARS).indexOf('>');
+      if (close >= 0) {
+        const hex = content.slice(i + 1, i + 1 + close).replace(/[^0-9a-fA-F]/g, '');
         let text = '';
         for (let h = 0; h + 1 < hex.length; h += 2) text += String.fromCharCode(parseInt(hex.slice(h, h + 2), 16));
         out.push(text);
-        i = end + 1;
+        i = i + close + 2;
         continue;
       }
     }
@@ -125,7 +131,7 @@ function pdfContentText(content) {
 function inflateAny(bytes, zlib) {
   for (const attempt of ['inflateSync', 'inflateRawSync']) {
     try {
-      return zlib[attempt](bytes);
+      return zlib[attempt](bytes, { maxOutputLength: MAX_INFLATE_BYTES });
     } catch {
       /* try the next framing */
     }
@@ -145,19 +151,34 @@ export function extractPdfText(bytes, zlib = null) {
   const pages = (raw.match(/\/Type\s*\/Page[^s]/g) || []).length;
   const streams = [];
   const re = /\bstream\r\n?|\bstream\n|\bstream\b/g;
+  let consumed = 0;
   for (const match of raw.matchAll(re)) {
+    // A stream's bytes can contain the word "stream" themselves; only a keyword
+    // after the previous endstream is a new stream.
+    if (match.index < consumed) continue;
     const start = match.index + match[0].length;
     const end = raw.indexOf('endstream', start);
     if (end < 0) break;
-    streams.push(buffer.subarray(start, end));
+    const dictionary = raw.slice(consumed, match.index);
+    consumed = end + 'endstream'.length;
+    // Images and filters this reader does not decode carry no text layer and
+    // can be very large; skipping them avoids inflating scans and photos.
+    if (/\/Subtype\s*\/Image\b/.test(dictionary)) continue;
+    if (/\/Filter\b[^>]*\b(?:DCTDecode|JPXDecode|JBIG2Decode|CCITTFaxDecode|LZWDecode|RunLengthDecode)\b/.test(dictionary)) {
+      continue;
+    }
+    streams.push({ bytes: buffer.subarray(start, end), compressed: /\/Filter\b/.test(dictionary) });
   }
   if (!streams.length) return { text: '', pages, note: 'no content streams — this PDF may be a scan' };
 
   const chunks = [];
   for (const stream of streams) {
     // Most streams are FlateDecode; some are already plain.
-    let content = zlib ? inflateAny(stream, zlib) : null;
-    if (!content) content = stream;
+    let content = zlib ? inflateAny(stream.bytes, zlib) : null;
+    // A filtered stream that would not inflate is not text; do not scan the
+    // compressed bytes for operators that occur in them by chance.
+    if (!content && stream.compressed) continue;
+    if (!content) content = stream.bytes;
     const decoded = content.toString('latin1');
     if (/BT|Tj|TJ/.test(decoded)) chunks.push(pdfContentText(decoded));
   }
@@ -266,8 +287,9 @@ export function extractDocText(bytes) {
 async function ocrImage(buffer, mime, cfg) {
   const kind = /^image\//.test(mime) ? mime : 'image/png';
   const dataUrl = `data:${kind};base64,${Buffer.from(buffer).toString('base64')}`;
-  const ask = (candidate) =>
-    fetch(`${cfg.baseUrl}/chat/completions`, {
+  const ask = (candidate, timeoutMs) => {
+    const limit = Math.max(1000, Math.min(BEST_TIMEOUT_MS, Number(timeoutMs) > 0 ? Number(timeoutMs) : BEST_TIMEOUT_MS));
+    return fetch(`${cfg.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -294,8 +316,9 @@ async function ocrImage(buffer, mime, cfg) {
           },
         ],
       }),
-      signal: AbortSignal.timeout(BEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(limit),
     });
+  };
 
   // The same choice and fallback as a chat turn with a picture: only a model
   // that accepts images is tried, the one that last read a picture is tried
